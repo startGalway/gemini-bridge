@@ -1,0 +1,330 @@
+#!/usr/bin/env node
+// Gemini Bridge - CLI client for local agents / humans.
+// Talks only to the local relay over HTTP on 127.0.0.1.
+
+import process from 'node:process';
+
+const HELP = `Gemini Bridge CLI
+
+用法:
+  node agent/ask.mjs "你的问题" [选项]
+  node agent/ask.mjs --probe            # 诊断页面：输入框/发送按钮/回复容器是否可识别
+  node agent/ask.mjs --status           # 查看中继与扩展连接状态
+  node agent/ask.mjs --cleanup          # 关闭扩展自己新开的后台 Gemini 标签页
+  node agent/ask.mjs --click-permission always --yes   # 点击当前 Gemini 标签页权限询问里的“始终允许”
+  node agent/ask.mjs --submit [选项] "任务提示"        # 异步提交 worker 任务（POST /tasks）
+  node agent/ask.mjs --task <taskId>                   # 查询异步任务状态与结果（GET /tasks/:id）
+  node agent/ask.mjs --followup <workerId> "追问内容"  # 向已有 worker 发送追问（POST /workers/:id/followup）
+  node agent/ask.mjs --workers                         # 列出所有 worker（GET /workers）
+  echo "问题" | node agent/ask.mjs      # 从标准输入读取问题
+
+选项:
+  --new-chat          先点“新聊天”再提问（开启新对话；默认复用当前对话以降低风控）
+  --no-new-chat       在当前对话里继续提问（默认，保留上下文）
+  --new-tab           让扩展新开一个后台 Gemini 标签页来执行本次命令
+                      （适用于现有 Gemini 标签页是在加载扩展之前打开的，脚本尚未注入的情况）
+  --no-auto-allow     仅在本次 ask 期间暂停常驻自动授权 watcher（默认常驻：任何 Gemini 标签页出现
+                      可点击的“始终允许”权限卡时，随机等待 1–2 秒自动点击，无需 ask；ask 结束后恢复）
+  --timeout <ms>      等待回复的超时毫秒数（默认 180000，范围 5000-600000）
+  --stable <ms>       文本稳定多久视为生成完成（默认 1200）
+  --debug             在 JSON 输出中附带 DOM 轮询快照（排查“回答被截断”或页面改版时使用）
+  --probe 的输出额外包含 permissionPrompt（页面上权限询问弹窗的按钮/上下文，只读不点击）
+  --click-permission <always|once|deny>   点击权限询问弹窗里的对应按钮；必须同时加 --yes 才会真正点击
+                      （always=始终允许, once=允许一次, deny=不允许；只作用于当前激活的 Gemini 标签页）
+  --yes               确认执行 --click-permission
+  --relay <url>       中继地址（默认 http://127.0.0.1:8765，或环境变量 GB_RELAY / GB_PORT）
+  --token <token>     中继访问令牌（中继设置了 GB_TOKEN 时使用，或环境变量 GB_TOKEN）
+  --submit            异步提交任务到 POST /tasks（立即返回 taskId / workerId）
+  --task <taskId>     查询指定异步任务的状态与输出（GET /tasks/:id）
+  --followup <id>     向已有 workerId 发送追问任务（POST /workers/:id/followup）
+  --workers           列出已记录的 worker 列表（GET /workers）
+  --worker <id>       配合 --submit 指定 workerId
+  --worktree <path>   配合 --submit 指定工作目录 / git worktree 路径
+  --branch <name>     配合 --submit 指定 git 分支名
+  --done-marker <str> 配合 --submit / --followup 指定完成标记（默认 <<TASK_DONE>>）
+  --json              输出完整 JSON（含耗时等元数据）
+  -h, --help          显示本帮助
+
+退出码: 0 成功; 1 桥接返回错误; 2 参数/连接错误
+`;
+
+function fail(msg, code = 2) {
+  process.stderr.write(msg + '\n');
+  process.exit(code);
+}
+
+function parseArgs(argv) {
+  const opts = {
+    newChat: false,
+    newChatExplicit: undefined,
+    newTab: false,
+    autoAllow: true,
+    timeout: undefined,
+    stable: undefined,
+    json: false,
+    debug: false,
+    probe: false,
+    status: false,
+    cleanup: false,
+    permission: null,
+    yes: false,
+    submit: false,
+    task: null,
+    followup: null,
+    workers: false,
+    worker: undefined,
+    provider: undefined,
+    attachments: [],
+    worktree: undefined,
+    branch: undefined,
+    doneMarker: undefined,
+    relay: process.env.GB_RELAY || ('http://127.0.0.1:' + (process.env.GB_PORT || 8765)),
+    token: process.env.GB_TOKEN || '',
+    help: false,
+  };
+  const positional = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const next = () => {
+      if (i + 1 >= argv.length) fail('参数 ' + a + ' 缺少取值');
+      return argv[++i];
+    };
+    if (a === '--new-chat') { opts.newChat = true; opts.newChatExplicit = true; }
+    else if (a === '--no-new-chat') { opts.newChat = false; opts.newChatExplicit = false; }
+    else if (a === '--new-tab') opts.newTab = true;
+    else if (a === '--no-auto-allow') opts.autoAllow = false;
+    else if (a === '--probe') opts.probe = true;
+    else if (a === '--status') opts.status = true;
+    else if (a === '--cleanup') opts.cleanup = true;
+    else if (a === '--click-permission') opts.permission = String(next()).toLowerCase();
+    else if (a === '--yes') opts.yes = true;
+    else if (a === '--submit') opts.submit = true;
+    else if (a === '--task') opts.task = next();
+    else if (a === '--followup') opts.followup = next();
+    else if (a === '--workers') opts.workers = true;
+    else if (a === '--worker') opts.worker = next();
+    else if (a === '--provider') opts.provider = String(next()).trim().toLowerCase();
+    else if (a === '--file' || a === '--attach') opts.attachments.push(next());
+    else if (a === '--worktree') opts.worktree = next();
+    else if (a === '--branch') opts.branch = next();
+    else if (a === '--done-marker') opts.doneMarker = next();
+    else if (a === '--json') opts.json = true;
+    else if (a === '--debug') { opts.debug = true; opts.json = true; }
+    else if (a === '--timeout') { opts.timeout = Number(next()); if (!Number.isFinite(opts.timeout)) fail('--timeout 需要数字'); }
+    else if (a === '--stable') { opts.stable = Number(next()); if (!Number.isFinite(opts.stable)) fail('--stable 需要数字'); }
+    else if (a === '--relay') opts.relay = next();
+    else if (a === '--token') opts.token = next();
+    else if (a === '--help' || a === '-h') opts.help = true;
+    else if (a === '--') { positional.push(...argv.slice(i + 1)); break; }
+    else if (a.startsWith('--')) fail('未知参数: ' + a + '\n\n' + HELP);
+    else positional.push(a);
+  }
+  return { opts, positional };
+}
+
+async function readStdin() {
+  const chunks = [];
+  for await (const c of process.stdin) chunks.push(c);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function callRelay(opts, method, path, body, timeoutMs) {
+  const url = opts.relay.replace(/\/+$/, '') + path;
+  const headers = {};
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  if (opts.token) headers['x-bridge-token'] = opts.token;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs || 30000);
+  let res;
+  try {
+    res = await fetch(url, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: ctrl.signal,
+    });
+  } catch (e) {
+    clearTimeout(timer);
+    const cause = (e && e.cause && e.cause.code) || (e && e.message) || String(e);
+    fail('连接本地中继失败（' + url + '，' + cause + '）。请确认已运行 start-relay.cmd，且中继端口与 --relay 一致。', 2);
+  }
+  clearTimeout(timer);
+  const text = await res.text();
+  let data;
+  try { data = JSON.parse(text); } catch (_) { fail('中继返回了非 JSON 响应（HTTP ' + res.status + '）: ' + text.slice(0, 300), 2); }
+  return { status: res.status, data };
+}
+
+function printError(err) {
+  const code = (err && err.code) || 'ERROR';
+  const message = (err && err.message) || String(err);
+  process.stderr.write('[' + code + '] ' + message + '\n');
+  if (err && err.data && err.data.partialText) {
+    process.stderr.write('\n--- 已收到的部分回复 ---\n' + err.data.partialText + '\n');
+  }
+}
+
+async function main() {
+  const { opts, positional } = parseArgs(process.argv.slice(2));
+  if (opts.help) { process.stdout.write(HELP); return; }
+
+  if (opts.status) {
+    const { data } = await callRelay(opts, 'GET', '/status', undefined, 15000);
+    if (!data.ok) { printError(data.error); process.exit(1); }
+    if (opts.json) { process.stdout.write(JSON.stringify(data.data, null, 2) + '\n'); return; }
+    const s = data.data;
+    process.stdout.write(
+      '中继: ' + opts.relay + ' (v' + s.version + ')\n' +
+      '扩展连接: ' + (s.extensionConnected ? '是' : '否') + '\n' +
+      (s.extension && s.extension.hello ? '扩展版本: ' + s.extension.hello.version + '\n' : '') +
+      '当前任务: ' + (s.current ? s.current.cmd + '（已运行 ' + (Date.now() - s.current.startedAt) + 'ms）' : '无') + '\n' +
+      '排队任务: ' + s.queueLength + '\n' +
+      '已完成提问: ' + s.asksCompleted + '\n' +
+      '今日提问: ' + (s.dailyAsks ?? 0) + (s.dailyLimit > 0 ? ' / ' + s.dailyLimit + '（剩余 ' + s.dailyRemaining + '）' : '（无上限）') + '\n' +
+      '提问间隔: 最小 ' + s.minIntervalMs + 'ms + 随机 0..' + s.jitterMs + 'ms\n'
+    );
+    return;
+  }
+
+  if (opts.probe) {
+    const pb = { newTab: opts.newTab };
+    if (opts.provider) pb.provider = opts.provider;
+    const { data } = await callRelay(opts, 'POST', '/probe', pb, 70000);
+    if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); if (!data.ok) process.exit(1); return; }
+    if (!data.ok) { printError(data.error); process.exit(1); }
+    process.stdout.write(JSON.stringify(data.data, null, 2) + '\n');
+    return;
+  }
+
+  if (opts.cleanup) {
+    const { data } = await callRelay(opts, 'POST', '/cleanup', {}, 30000);
+    if (!data.ok) { printError(data.error); process.exit(1); }
+    process.stdout.write('已关闭扩展新开的标签页: ' + (data.data.closed || 0) + ' 个\n');
+    return;
+  }
+
+  if (opts.permission) {
+    if (!['always', 'once', 'deny'].includes(opts.permission)) fail('--click-permission 只接受 always / once / deny', 2);
+    if (!opts.yes) fail('未加 --yes，本次不会点击任何按钮。先用 --probe 确认 permissionPrompt，再决定是否加 --yes 点击 ' + opts.permission + '。', 2);
+    const { data } = await callRelay(opts, 'POST', '/permission', { option: opts.permission, confirm: true }, 40000);
+    if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); if (!data.ok) process.exit(1); return; }
+    if (!data.ok) { printError(data.error); process.exit(1); }
+    process.stdout.write('已点击权限按钮：' + data.data.label + (data.data.dismissed ? '（弹窗已消失）' : '（弹窗状态待确认）') + '\n');
+    return;
+  }
+
+  if (opts.workers) {
+    const { data } = await callRelay(opts, 'GET', '/workers', undefined, 15000);
+    if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); if (!data.ok) process.exit(1); return; }
+    if (!data.ok) { printError(data.error); process.exit(1); }
+    const workers = (data.data && Array.isArray(data.data.workers)) ? data.data.workers : [];
+    if (workers.length === 0) {
+      process.stdout.write('暂无 worker\n');
+      return;
+    }
+    for (const w of workers) {
+      process.stdout.write(
+        w.workerId +
+        (w.branch ? '  branch=' + w.branch : '') +
+        (w.worktree ? '  worktree=' + w.worktree : '') +
+        (w.lastTaskId ? '  lastTask=' + w.lastTaskId : '') +
+        (w.geminiUrl ? '  url=' + w.geminiUrl : '') +
+        '\n'
+      );
+    }
+    return;
+  }
+
+  if (opts.task) {
+    const { data } = await callRelay(opts, 'GET', '/tasks/' + encodeURIComponent(opts.task), undefined, 15000);
+    if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); if (!data.ok) process.exit(1); return; }
+    if (!data.ok) { printError(data.error); process.exit(1); }
+    const t = data.data;
+    process.stdout.write(
+      'taskId: ' + t.taskId + '\n' +
+      'workerId: ' + t.workerId + '\n' +
+      'status: ' + t.status + '\n' +
+      (t.worktree ? 'worktree: ' + t.worktree + '\n' : '') +
+      (t.branch ? 'branch: ' + t.branch + '\n' : '') +
+      (t.geminiUrl ? 'geminiUrl: ' + t.geminiUrl + '\n' : '') +
+      (t.resultFile ? 'resultFile: ' + t.resultFile + '\n' : '') +
+      (t.doneMarker ? 'doneMarkerSeen: ' + String(!!t.doneMarkerSeen) + '\n' : '')
+    );
+    if (t.resultJson) {
+      process.stdout.write('\n--- resultJson ---\n' + JSON.stringify(t.resultJson, null, 2) + '\n');
+    }
+    if (t.text) {
+      process.stdout.write('\n--- text ---\n' + String(t.text) + '\n');
+    }
+    if (t.error) {
+      process.stdout.write('\n--- error ---\n' + JSON.stringify(t.error, null, 2) + '\n');
+    }
+    return;
+  }
+
+  let prompt = positional.join(' ');
+  if (!prompt.trim()) {
+    if (!process.stdin.isTTY) prompt = (await readStdin()).trim();
+  }
+  if (!prompt.trim()) { process.stderr.write(HELP); process.exit(2); }
+
+  if (opts.followup) {
+    const body = { prompt, autoAllow: opts.autoAllow };
+    if (opts.attachments.length) body.attachments = opts.attachments;
+    if (opts.timeout !== undefined) body.timeoutMs = opts.timeout;
+    if (opts.stable !== undefined) body.stableMs = opts.stable;
+    if (opts.doneMarker !== undefined) body.doneMarker = opts.doneMarker;
+    const { data } = await callRelay(opts, 'POST', '/workers/' + encodeURIComponent(opts.followup) + '/followup', body, 30000);
+    if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); if (!data.ok) process.exit(1); return; }
+    if (!data.ok) { printError(data.error); process.exit(1); }
+    const d = data.data;
+    process.stdout.write(
+      'taskId: ' + d.taskId + '\n' +
+      'workerId: ' + d.workerId + '\n' +
+      'status: ' + d.status + '\n' +
+      (d.worktree ? 'worktree: ' + d.worktree + '\n' : '') +
+      (d.branch ? 'branch: ' + d.branch + '\n' : '') +
+      (d.resultFile ? 'resultFile: ' + d.resultFile + '\n' : '')
+    );
+    return;
+  }
+
+  if (opts.submit) {
+    const body = { prompt, autoAllow: opts.autoAllow };
+    if (opts.worker !== undefined) body.workerId = opts.worker;
+    if (opts.provider !== undefined) body.provider = opts.provider;
+    if (opts.attachments.length) body.attachments = opts.attachments;
+    if (opts.worktree !== undefined) body.worktree = opts.worktree;
+    if (opts.branch !== undefined) body.branch = opts.branch;
+    if (opts.doneMarker !== undefined) body.doneMarker = opts.doneMarker;
+    if (opts.newChatExplicit !== undefined) body.newChat = opts.newChatExplicit;
+    if (opts.timeout !== undefined) body.timeoutMs = opts.timeout;
+    if (opts.stable !== undefined) body.stableMs = opts.stable;
+    const { data } = await callRelay(opts, 'POST', '/tasks', body, 30000);
+    if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); if (!data.ok) process.exit(1); return; }
+    if (!data.ok) { printError(data.error); process.exit(1); }
+    const d = data.data;
+    process.stdout.write(
+      'taskId: ' + d.taskId + '\n' +
+      'workerId: ' + d.workerId + '\n' +
+      'status: ' + d.status + '\n' +
+      (d.worktree ? 'worktree: ' + d.worktree + '\n' : '') +
+      (d.branch ? 'branch: ' + d.branch + '\n' : '') +
+      (d.resultFile ? 'resultFile: ' + d.resultFile + '\n' : '')
+    );
+    return;
+  }
+
+  const body = { prompt, newChat: opts.newChat, newTab: opts.newTab, debug: opts.debug, autoAllow: opts.autoAllow };
+  if (opts.provider !== undefined) body.provider = opts.provider;
+  if (opts.attachments.length) body.attachments = opts.attachments;
+  if (opts.timeout !== undefined) body.timeoutMs = opts.timeout;
+  if (opts.stable !== undefined) body.stableMs = opts.stable;
+  const waitMs = (Number(opts.timeout) || 180000) + 60000 + 30000;
+  const { data } = await callRelay(opts, 'POST', '/ask', body, waitMs);
+  if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); if (!data.ok) process.exit(1); return; }
+  if (!data.ok) { printError(data.error); process.exit(1); }
+  process.stdout.write(String(data.data.text) + '\n');
+}
+
+main().catch((e) => { fail('未预期的错误: ' + String((e && e.stack) || e), 1); });

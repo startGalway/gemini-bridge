@@ -1,0 +1,11 @@
+.gemini-bridge/
+TEST_REPORT.md
+node_modules/
+tests/live-*.json
+tests/live-*.txt
+tests/probe-*.json
+tests/probe-*.txt
+tests/permission-*.json
+tests/permission-*.txt
+.DS_Store
+*.log

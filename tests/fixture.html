@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>‎Google Gemini (local fixture)</title>
+<style>
+  body { font-family: "Segoe UI", sans-serif; margin: 0; background: #f0f4f9; color: #1f1f1f; }
+  header { padding: 10px 16px; background: #fff; border-bottom: 1px solid #ddd; }
+  main { max-width: 760px; margin: 0 auto; padding: 16px; }
+  #responses { min-height: 240px; padding-bottom: 120px; }
+  model-response { display: block; background: #fff; border-radius: 12px; padding: 12px 16px; margin: 10px 0; white-space: pre-wrap; line-height: 1.6; }
+  user-query { display: block; background: #e3edf7; border-radius: 12px; padding: 10px 14px; margin: 10px 0; white-space: pre-wrap; }
+  input-area-v2 { display: block; position: fixed; bottom: 0; left: 0; right: 0; background: #fff; border-top: 1px solid #ddd; padding: 12px 16px; }
+  rich-textarea { display: block; max-width: 728px; margin: 0 auto; }
+  .ql-editor { min-height: 44px; max-height: 160px; overflow: auto; outline: none; padding: 8px 10px; border: 1px solid #cfd8e3; border-radius: 10px; white-space: pre-wrap; }
+  .controls { max-width: 728px; margin: 8px auto 0; display: flex; justify-content: flex-end; gap: 8px; }
+  button { cursor: pointer; padding: 6px 12px; border-radius: 8px; border: 1px solid #cfd8e3; background: #f8fafd; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <button data-test-id="new-chat-button" aria-label="New chat" id="newchat">New chat</button>
+</header>
+<main>
+  <div id="responses"></div>
+  <input-area-v2>
+    <rich-textarea>
+      <div id="input" class="ql-editor" contenteditable="true" role="textbox"
+           aria-label="Enter a prompt for Gemini" data-placeholder="Ask Gemini" spellcheck="false"></div>
+    </rich-textarea>
+    <div class="controls">
+      <button id="send" class="send-button" aria-label="Send message" data-test-id="send-button" disabled>
+        <mat-icon fonticon="send">send</mat-icon>
+      </button>
+      <button id="stop" aria-label="Stop response" class="hidden">
+        <mat-icon fonticon="stop">stop</mat-icon>
+      </button>
+    </div>
+  </input-area-v2>
+</main>
+<script>
+(() => {
+  // Local stand-in for the Gemini web UI: same role/aria structure and the same
+  // interaction signals (input event enables send; stop button visible while streaming).
+  const input = document.getElementById('input');
+  const send = document.getElementById('send');
+  const stop = document.getElementById('stop');
+  const responses = document.getElementById('responses');
+  const newchat = document.getElementById('newchat');
+  let generating = false;
+  let timer = null;
+
+  const isEmpty = () => input.innerText.replace(/[\u200b\s]/g, '') === '';
+  function refresh() {
+    send.disabled = isEmpty() || generating;
+  }
+  input.addEventListener('input', refresh);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
+  });
+  send.addEventListener('click', submit);
+  stop.addEventListener('click', () => finish(true));
+  newchat.addEventListener('click', () => {
+    if (generating) finish(false);
+    responses.innerHTML = '';
+    input.innerText = '';
+    refresh();
+  });
+
+  function finish(stoppedEarly) {
+    if (!generating) return;
+    clearInterval(timer);
+    generating = false;
+    stop.classList.add('hidden');
+    send.classList.remove('hidden');
+    refresh();
+    if (stoppedEarly) {
+      const last = responses.querySelector('model-response:last-of-type .markdown');
+      if (last) last.innerText += '\n（已停止）';
+    }
+  }
+
+  function submit() {
+    if (generating || send.disabled) return;
+    const prompt = input.innerText.trim();
+    if (!prompt) return;
+    document.title = prompt.slice(0, 30) + ' - Gemini (fixture)';
+    const query = document.createElement('user-query');
+    query.textContent = prompt;
+    responses.appendChild(query);
+
+    input.innerText = '';
+    refresh();
+    generating = true;
+    stop.classList.remove('hidden');
+    send.classList.add('hidden');
+
+    const mr = document.createElement('model-response');
+    const mc = document.createElement('message-content');
+    mc.className = 'model-response-text';
+    const md = document.createElement('div');
+    md.className = 'markdown markdown-main-panel';
+    mc.appendChild(md);
+    mr.appendChild(mc);
+    responses.appendChild(mr);
+
+    const answer = '收到你的问题：「' + prompt.replace(/\s+/g, ' ').slice(0, 80) +
+      '」。这是本地夹具的模拟回答，用于验证 Gemini Bridge 的完整链路：输入、点击发送、等待生成结束、提取文本。1+1=2。';
+    let i = 0;
+    timer = setInterval(() => {
+      i = Math.min(answer.length, i + 3 + Math.floor(Math.random() * 4));
+      md.innerText = answer.slice(0, i);
+      if (i >= answer.length) finish(false);
+    }, 60);
+  }
+  refresh();
+})();
+</script>
+</body>
+</html>

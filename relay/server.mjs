@@ -1,0 +1,760 @@
+#!/usr/bin/env node
+// Gemini Bridge - local relay.
+//   - WebSocket endpoint for the Chrome extension:  ws://127.0.0.1:8765/ws
+//   - HTTP JSON API for local agents:               http://127.0.0.1:8765/ask | /probe | /status
+// Binds to loopback only. No external network access is performed by this process.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { MiniWebSocket, acceptKey } from './ws.mjs';
+import { TaskStore, STATE_DIR } from './task-store.mjs';
+
+const VERSION = '0.3.0';
+const HOST = process.env.GB_HOST || '127.0.0.1';
+const PORT = Number(process.env.GB_PORT || 8765);
+const TOKEN = process.env.GB_TOKEN || '';
+const MIN_INTERVAL_MS = Math.max(0, Number(process.env.GB_MIN_INTERVAL_MS ?? 15000));
+const JITTER_MS = Math.max(0, Number(process.env.GB_JITTER_MS ?? 15000));
+const DAILY_LIMIT = Math.max(0, Number(process.env.GB_DAILY_LIMIT ?? 100));
+const DEFAULT_PROMPT_PREFIX = String(process.env.GB_PROMPT_PREFIX || '').trim();
+const MAX_ATTACHMENTS = Math.max(1, Number(process.env.GB_MAX_ATTACHMENTS || 10));
+const MAX_FILE_BYTES = Math.max(1, Number(process.env.GB_MAX_FILE_MB || 20)) * 1024 * 1024;
+const SUPPORTED_PROVIDERS = ['gemini', 'chatgpt'];
+const DEFAULT_TIMEOUT_MS = Number(process.env.GB_TIMEOUT_MS || 180000);
+
+const MIME_BY_EXT = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain',
+  '.md': 'text/markdown',
+  '.json': 'application/json',
+  '.csv': 'text/csv',
+  '.xml': 'application/xml',
+  '.html': 'text/html',
+  '.htm': 'text/html',
+  '.js': 'text/javascript',
+  '.mjs': 'text/javascript',
+  '.ts': 'text/typescript',
+  '.py': 'text/x-python',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.zip': 'application/zip',
+};
+
+function normalizeProvider(raw, fallback = 'gemini') {
+  if (raw == null || raw === '') return fallback;
+  const s = String(raw).trim().toLowerCase();
+  if (s === 'gemini' || s === 'google') return 'gemini';
+  if (s === 'chatgpt' || s === 'openai') return 'chatgpt';
+  return null;
+}
+
+function validateAttachments(raw) {
+  if (raw == null) return { ok: true, items: [] };
+  if (!Array.isArray(raw)) {
+    return { ok: false, status: 400, error: { code: 'INVALID_ATTACHMENTS', message: 'attachments 必须是文件路径字符串数组' } };
+  }
+  if (raw.length > MAX_ATTACHMENTS) {
+    return { ok: false, status: 400, error: { code: 'TOO_MANY_ATTACHMENTS', message: `单次最多上传 ${MAX_ATTACHMENTS} 个附件` } };
+  }
+  const items = [];
+  for (const entry of raw) {
+    const filePath = typeof entry === 'string' ? entry.trim() : '';
+    if (!filePath) {
+      return { ok: false, status: 400, error: { code: 'INVALID_ATTACHMENTS', message: 'attachments 中包含空路径' } };
+    }
+    const resolved = path.resolve(filePath);
+    let st;
+    try {
+      st = fs.statSync(resolved);
+    } catch (_) {
+      return { ok: false, status: 400, error: { code: 'ATTACHMENT_NOT_FOUND', message: '附件文件不存在: ' + resolved } };
+    }
+    if (!st.isFile()) {
+      return { ok: false, status: 400, error: { code: 'INVALID_ATTACHMENTS', message: '附件不是普通文件: ' + resolved } };
+    }
+    if (st.size > MAX_FILE_BYTES) {
+      return { ok: false, status: 413, error: { code: 'ATTACHMENT_TOO_LARGE', message: `附件超过大小限制 (${Math.round(MAX_FILE_BYTES / 1024 / 1024)}MB): ${resolved}` } };
+    }
+    const ext = path.extname(resolved).toLowerCase();
+    items.push({
+      name: path.basename(resolved),
+      path: resolved,
+      mimeType: MIME_BY_EXT[ext] || 'application/octet-stream',
+      size: st.size,
+    });
+  }
+  return { ok: true, items };
+}
+
+function encodeAttachmentsForExt(metaList) {
+  if (!Array.isArray(metaList) || !metaList.length) return undefined;
+  return metaList.map((m) => ({
+    name: m.name,
+    mimeType: m.mimeType,
+    size: m.size,
+    dataBase64: fs.readFileSync(m.path).toString('base64'),
+  }));
+}
+const DEFAULT_TASK_TIMEOUT_MS = 600000;
+const MAX_QUEUE = 20;
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const HEARTBEAT_MS = 15000;
+
+const taskStore = new TaskStore({ stateDir: STATE_DIR });
+
+const log = (...a) => console.log(new Date().toISOString(), ...a);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+function localDateKey(d = new Date()) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+const state = {
+  ext: null,
+  extInfo: null,
+  queue: [],
+  current: null, // { id, cmd, startedAt, resolve }
+  lastAskStartedAt: 0,
+  lastAskFinishedAt: 0,
+  asksCompleted: 0,
+  dailyDate: localDateKey(),
+  dailyAsks: 0,
+};
+let pumping = false;
+
+function refreshDailyCounter() {
+  const today = localDateKey();
+  if (state.dailyDate !== today) {
+    state.dailyDate = today;
+    state.dailyAsks = 0;
+  }
+}
+
+function dailyQuotaExceeded() {
+  refreshDailyCounter();
+  return DAILY_LIMIT > 0 && state.dailyAsks >= DAILY_LIMIT;
+}
+
+// ---------------------------------------------------------------------------
+// Extension connection
+// ---------------------------------------------------------------------------
+function failCurrent(code, message) {
+  const cur = state.current;
+  if (!cur) return;
+  state.current = null;
+  cur.resolve({ ok: false, error: { code, message } });
+}
+
+function handleExtMessage(ws, msg) {
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'hello') {
+    if (state.ext === ws && state.extInfo) {
+      state.extInfo.hello = { version: msg.version, ua: msg.ua, at: Date.now(), role: msg.role };
+      log('extension hello: version=' + msg.version);
+    }
+    return;
+  }
+  if (msg.type === 'result') {
+    const cur = state.current;
+    if (!cur || cur.id !== msg.id || state.ext !== ws) return; // late or duplicate result -> ignore
+    state.current = null;
+    cur.resolve(msg.ok ? { ok: true, data: msg.data } : { ok: false, error: msg.error || { code: 'EXTENSION_ERROR', message: '扩展返回失败' } });
+    return;
+  }
+  if (msg.type === 'event') {
+    log('extension event', msg.id, msg.event);
+  }
+}
+
+function attachExtension(ws, req) {
+  const previous = state.ext;
+  state.ext = ws;
+  state.extInfo = { connectedAt: Date.now(), remote: req.socket.remoteAddress || '', hello: null };
+  if (previous && previous !== ws) {
+    if (state.current) failCurrent('EXTENSION_RECONNECTED', '扩展已重新连接，当前命令被中断，请重试');
+    try { previous.close(1000, 'replaced by new connection'); } catch (_) { /* ignore */ }
+  }
+  log('extension connected from ' + state.extInfo.remote);
+
+  const heartbeat = setInterval(() => {
+    if (ws.closed) return;
+    ws.sendText(JSON.stringify({ type: 'keepalive', t: Date.now() }));
+  }, HEARTBEAT_MS);
+  if (heartbeat.unref) heartbeat.unref();
+
+  ws.on('message', (text) => {
+    let msg;
+    try { msg = JSON.parse(text); } catch (_) { return; }
+    handleExtMessage(ws, msg);
+  });
+  ws.on('close', () => {
+    clearInterval(heartbeat);
+    if (state.ext === ws) {
+      state.ext = null;
+      state.extInfo = null;
+      log('extension disconnected');
+      failCurrent('EXTENSION_DISCONNECTED', '扩展与本地中继的连接已断开');
+    }
+  });
+  ws.on('error', () => { /* close handler will follow */ });
+
+  try {
+    ws.sendText(JSON.stringify({
+      type: 'welcome',
+      version: VERSION,
+      heartbeatMs: HEARTBEAT_MS,
+      pacing: { minIntervalMs: MIN_INTERVAL_MS, jitterMs: JITTER_MS, dailyLimit: DAILY_LIMIT },
+    }));
+  } catch (_) { /* ignore */ }
+}
+
+// ---------------------------------------------------------------------------
+// Job queue (strictly serial, with human-like pacing between asks)
+// ---------------------------------------------------------------------------
+function enqueue(cmd, payload, timeoutMs, meta = null) {
+  if (state.queue.length >= MAX_QUEUE) {
+    return Promise.resolve({ ok: false, error: { code: 'QUEUE_FULL', message: '中继队列已满，请稍后再试' } });
+  }
+  const job = { id: crypto.randomUUID(), cmd, payload, timeoutMs, meta, cancelled: false };
+  return new Promise((resolve) => {
+    job.resolve = resolve;
+    state.queue.push(job);
+    pump();
+  });
+}
+
+async function pump() {
+  if (pumping) return;
+  pumping = true;
+  try {
+    while (state.queue.length) {
+      const job = state.queue[0];
+
+      // Wait for the extension to connect/reconnect.
+      const waitStart = Date.now();
+      while (!state.ext && !job.cancelled && Date.now() - waitStart < 20000) await sleep(100);
+      if (job.cancelled || state.queue[0] !== job) continue;
+      if (!state.ext) {
+        state.queue.shift();
+        job.resolve({ ok: false, error: { code: 'EXTENSION_NOT_CONNECTED', message: 'Chrome 扩展尚未连接本地中继。请确认 Chrome 正在运行、Gemini Bridge 扩展已加载并启用。' } });
+        continue;
+      }
+
+      if (job.cmd === 'ask' && dailyQuotaExceeded()) {
+        state.queue.shift();
+        job.resolve({
+          ok: false,
+          error: {
+            code: 'DAILY_LIMIT_EXCEEDED',
+            message: `已达到今日调用上限（${state.dailyAsks}/${DAILY_LIMIT}），请明日再试或调整 GB_DAILY_LIMIT`,
+          },
+        });
+        continue;
+      }
+
+      // Human-like gap between successive asks (configurable via env).
+      if (job.cmd === 'ask' && state.lastAskFinishedAt && (MIN_INTERVAL_MS > 0 || JITTER_MS > 0)) {
+        const gap = MIN_INTERVAL_MS + (JITTER_MS > 0 ? Math.floor(Math.random() * (JITTER_MS + 1)) : 0);
+        const wait = state.lastAskFinishedAt + gap - Date.now();
+        if (wait > 0) {
+          await sleep(wait);
+          continue; // re-evaluate queue head: ext may have dropped or job may have been cancelled
+        }
+      }
+      if (job.cancelled || state.queue[0] !== job) continue;
+      if (!state.ext) continue;
+
+      state.queue.shift();
+      const ws = state.ext;
+      if (job.meta && typeof job.meta.onStart === 'function') {
+        try { job.meta.onStart(job); } catch (e) { log('job onStart error', e); }
+      }
+      if (job.cmd === 'ask') state.lastAskStartedAt = Date.now();
+
+      const result = await new Promise((resolve) => {
+        const timeoutBudget = job.timeoutMs + 10000 + (job.cmd === 'ask' ? MIN_INTERVAL_MS + JITTER_MS : 0);
+        const timer = setTimeout(() => {
+          if (state.current && state.current.id === job.id) {
+            const cur = state.current;
+            state.current = null;
+            cur.resolve({ ok: false, error: { code: 'TIMEOUT', message: '等待扩展返回超时（' + timeoutBudget + 'ms）' } });
+          }
+        }, timeoutBudget);
+        state.current = {
+          id: job.id,
+          cmd: job.cmd,
+          taskId: (job.meta && job.meta.taskId) || null,
+          startedAt: Date.now(),
+          resolve: (r) => { clearTimeout(timer); resolve(r); },
+        };
+        try {
+          ws.sendText(JSON.stringify({ type: 'cmd', id: job.id, cmd: job.cmd, payload: job.payload }));
+        } catch (e) {
+          clearTimeout(timer);
+          if (state.current && state.current.id === job.id) state.current = null;
+          resolve({ ok: false, error: { code: 'SEND_FAILED', message: String((e && e.message) || e) } });
+        }
+      });
+
+      if (job.cmd === 'ask') {
+        state.lastAskFinishedAt = Date.now();
+        state.asksCompleted += 1;
+        refreshDailyCounter();
+        state.dailyAsks += 1;
+      }
+      job.resolve(result);
+      await sleep(150);
+    }
+  } catch (e) {
+    log('pump error', e);
+  } finally {
+    pumping = false;
+    if (state.queue.length) setTimeout(pump, 0);
+  }
+}
+
+function submitAsyncTask(body, { forcedWorker = null, forceFollowup = false } = {}) {
+  const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+  if (!prompt.trim()) {
+    return { status: 400, body: { ok: false, error: { code: 'EMPTY_PROMPT', message: 'prompt 为空' } } };
+  }
+  if (prompt.length > 200000) {
+    return { status: 413, body: { ok: false, error: { code: 'PROMPT_TOO_LONG', message: 'prompt 超过 200000 字符' } } };
+  }
+  if (dailyQuotaExceeded()) {
+    return {
+      status: 429,
+      body: {
+        ok: false,
+        error: {
+          code: 'DAILY_LIMIT_EXCEEDED',
+          message: `已达到今日调用上限（${state.dailyAsks}/${DAILY_LIMIT}），请明日再试或调整 GB_DAILY_LIMIT`,
+        },
+      },
+    };
+  }
+  if (state.queue.length >= MAX_QUEUE) {
+    return { status: 429, body: { ok: false, error: { code: 'QUEUE_FULL', message: '中继队列已满，请稍后再试' } } };
+  }
+
+  const requestedWorkerId = forcedWorker
+    ? forcedWorker.workerId
+    : (typeof body.workerId === 'string' && body.workerId.trim() ? body.workerId.trim() : undefined);
+  const existingWorker = forcedWorker || (requestedWorkerId ? taskStore.getWorker(requestedWorkerId) : null);
+
+  const fallbackProvider = (existingWorker && existingWorker.provider) || 'gemini';
+  const provider = normalizeProvider(body.provider, fallbackProvider);
+  if (!provider) {
+    return { status: 400, body: { ok: false, error: { code: 'INVALID_PROVIDER', message: 'provider 必须是 gemini 或 chatgpt' } } };
+  }
+
+  const attCheck = validateAttachments(body.attachments);
+  if (!attCheck.ok) {
+    return { status: attCheck.status, body: { ok: false, error: attCheck.error } };
+  }
+
+  let explicitNewChat = false;
+  let newChat;
+  let chatUrl = null;
+  if (forceFollowup) {
+    newChat = false;
+    chatUrl = existingWorker && existingWorker.geminiUrl ? existingWorker.geminiUrl : null;
+  } else if (existingWorker && existingWorker.geminiUrl) {
+    if (body.newChat === true) {
+      explicitNewChat = true;
+      newChat = true;
+      chatUrl = null;
+    } else {
+      newChat = false;
+      chatUrl = existingWorker.geminiUrl;
+    }
+  } else {
+    explicitNewChat = body.newChat === true;
+    newChat = body.newChat !== false;
+    chatUrl = null;
+  }
+
+  const promptPrefix = body.promptPrefix !== undefined
+    ? String(body.promptPrefix || '').trim()
+    : DEFAULT_PROMPT_PREFIX;
+
+  const { task } = taskStore.createTask({
+    prompt,
+    workerId: requestedWorkerId,
+    provider,
+    worktree: forceFollowup ? undefined : body.worktree,
+    branch: forceFollowup ? undefined : body.branch,
+    doneMarker: body.doneMarker,
+    resultFile: body.resultFile,
+    promptPrefix,
+    attachments: attCheck.items,
+  });
+
+  const timeoutMs = clamp(Number(body.timeoutMs) || DEFAULT_TASK_TIMEOUT_MS, 5000, 1200000);
+  const payload = {
+    prompt: task.wrappedPrompt,
+    provider,
+    timeoutMs,
+    newChat,
+    chatUrl,
+    stableMs: body.stableMs != null ? Number(body.stableMs) : undefined,
+    doneMarker: task.doneMarker,
+    toolGapMs: body.toolGapMs != null ? Number(body.toolGapMs) : undefined,
+    autoAllow: body.autoAllow !== false,
+  };
+
+  enqueue('ask', payload, timeoutMs, {
+    taskId: task.taskId,
+    workerId: task.workerId,
+    explicitNewChat,
+    attachmentMeta: attCheck.items,
+    onStart: (job) => {
+      if (!job.meta.explicitNewChat && !job.payload.chatUrl) {
+        const w = taskStore.getWorker(job.meta.workerId);
+        if (w && w.geminiUrl) {
+          job.payload.chatUrl = w.geminiUrl;
+          job.payload.newChat = false;
+        }
+      }
+      if (job.meta.attachmentMeta && job.meta.attachmentMeta.length) {
+        job.payload.attachments = encodeAttachmentsForExt(job.meta.attachmentMeta);
+      }
+      taskStore.markRunning(job.meta.taskId);
+    },
+  }).then((result) => {
+    const currentTask = taskStore.getTask(task.taskId);
+    if (currentTask && currentTask.status === 'cancelled') return;
+    taskStore.completeTask(task.taskId, result);
+  }).catch((err) => {
+    log('async task handler error', task.taskId, err);
+    const currentTask = taskStore.getTask(task.taskId);
+    if (currentTask && currentTask.status !== 'cancelled') {
+      taskStore.completeTask(task.taskId, {
+        ok: false,
+        error: { code: 'INTERNAL_ERROR', message: String((err && err.message) || err) },
+      });
+    }
+  });
+
+  return {
+    status: 202,
+    body: {
+      ok: true,
+      data: {
+        taskId: task.taskId,
+        workerId: task.workerId,
+        provider: task.provider,
+        status: 'queued',
+        resultFile: task.resultFile,
+        doneMarker: task.doneMarker,
+        worktree: task.worktree,
+        branch: task.branch,
+        attachments: task.attachments,
+      },
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// HTTP API
+// ---------------------------------------------------------------------------
+function sendJson(res, status, obj) {
+  const body = Buffer.from(JSON.stringify(obj), 'utf8');
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': body.length,
+    'cache-control': 'no-store',
+  });
+  res.end(body);
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > MAX_BODY_BYTES) { reject(new Error('请求体过大')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (!chunks.length) { resolve({}); return; }
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+      catch (_) { reject(new Error('JSON 格式无效')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+function hostAllowed(req) {
+  const h = String(req.headers.host || '').toLowerCase();
+  return h.startsWith('127.0.0.1') || h.startsWith('localhost') || h.startsWith('[::1]');
+}
+
+function tokenAllowed(req) {
+  if (!TOKEN) return true;
+  if (req.headers['x-bridge-token'] === TOKEN) return true;
+  return req.headers.authorization === 'Bearer ' + TOKEN;
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    if (!hostAllowed(req)) { sendJson(res, 403, { ok: false, error: { code: 'FORBIDDEN_HOST', message: '仅接受本机回环地址访问' } }); return; }
+    if (!tokenAllowed(req)) { sendJson(res, 401, { ok: false, error: { code: 'UNAUTHORIZED', message: '缺少或错误的访问令牌（GB_TOKEN）' } }); return; }
+
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const pathname = url.pathname;
+
+    if (req.method === 'GET' && pathname === '/status') {
+      refreshDailyCounter();
+      const connected = !!state.ext;
+      sendJson(res, 200, {
+        ok: true,
+        data: {
+          version: VERSION,
+          port: PORT,
+          extensionConnected: connected,
+          extension: connected ? { connectedAt: state.extInfo.connectedAt, hello: state.extInfo.hello } : null,
+          current: state.current ? { id: state.current.id, cmd: state.current.cmd, startedAt: state.current.startedAt } : null,
+          queueLength: state.queue.length,
+          activeTaskId: (state.current && state.current.taskId) || null,
+          queuedTaskCount: state.queue.filter((j) => j.meta && j.meta.taskId).length,
+          workerCount: taskStore.workerCount(),
+          lastAskStartedAt: state.lastAskStartedAt || null,
+          lastAskFinishedAt: state.lastAskFinishedAt || null,
+          asksCompleted: state.asksCompleted,
+          dailyDate: state.dailyDate,
+          dailyAsks: state.dailyAsks,
+          dailyLimit: DAILY_LIMIT,
+          dailyRemaining: DAILY_LIMIT > 0 ? Math.max(0, DAILY_LIMIT - state.dailyAsks) : null,
+          minIntervalMs: MIN_INTERVAL_MS,
+          jitterMs: JITTER_MS,
+          defaultPromptPrefix: DEFAULT_PROMPT_PREFIX || null,
+          supportedProviders: SUPPORTED_PROVIDERS,
+          tokenRequired: !!TOKEN,
+        },
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/ask') {
+      let body;
+      try { body = await readJson(req); } catch (e) { sendJson(res, 400, { ok: false, error: { code: 'BAD_REQUEST', message: String(e.message || e) } }); return; }
+      const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+      if (!prompt.trim()) { sendJson(res, 400, { ok: false, error: { code: 'EMPTY_PROMPT', message: 'prompt 为空' } }); return; }
+      if (prompt.length > 200000) { sendJson(res, 413, { ok: false, error: { code: 'PROMPT_TOO_LONG', message: 'prompt 超过 200000 字符' } }); return; }
+      if (dailyQuotaExceeded()) {
+        sendJson(res, 429, {
+          ok: false,
+          error: {
+            code: 'DAILY_LIMIT_EXCEEDED',
+            message: `已达到今日调用上限（${state.dailyAsks}/${DAILY_LIMIT}），请明日再试或调整 GB_DAILY_LIMIT`,
+          },
+        });
+        return;
+      }
+      const provider = normalizeProvider(body.provider, 'gemini');
+      if (!provider) { sendJson(res, 400, { ok: false, error: { code: 'INVALID_PROVIDER', message: 'provider 必须是 gemini 或 chatgpt' } }); return; }
+      const attCheck = validateAttachments(body.attachments);
+      if (!attCheck.ok) { sendJson(res, attCheck.status, { ok: false, error: attCheck.error }); return; }
+      const timeoutMs = clamp(Number(body.timeoutMs) || DEFAULT_TIMEOUT_MS, 5000, 600000);
+      const payload = {
+        prompt,
+        provider,
+        timeoutMs,
+        newChat: body.newChat === true,
+        newTab: body.newTab === true,
+        debug: body.debug === true,
+        autoAllow: body.autoAllow !== false,
+        stableMs: body.stableMs != null ? Number(body.stableMs) : undefined,
+      };
+      if (attCheck.items.length) payload.attachments = encodeAttachmentsForExt(attCheck.items);
+      const result = await enqueue('ask', payload, timeoutMs);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/probe') {
+      let pb = {};
+      try { pb = await readJson(req); } catch (_) { /* body optional */ }
+      const provider = normalizeProvider(pb && pb.provider, 'gemini');
+      if (!provider) { sendJson(res, 400, { ok: false, error: { code: 'INVALID_PROVIDER', message: 'provider 必须是 gemini 或 chatgpt' } }); return; }
+      const result = await enqueue('probe', { provider, newTab: !!(pb && pb.newTab) }, 45000);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/cleanup') {
+      try { await readJson(req); } catch (_) { /* body optional */ }
+      const result = await enqueue('closeOurs', {}, 15000);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (req.method === 'POST' && (pathname === '/permission' || pathname === '/click-permission')) {
+      // Explicit click of a permission-prompt button (always / once / deny) in the current Gemini tab.
+      // Requires confirm:true; never queued as an "ask" and never subject to ask pacing/quota.
+      let body;
+      try { body = await readJson(req); } catch (e) { sendJson(res, 400, { ok: false, error: { code: 'BAD_REQUEST', message: String((e && e.message) || e) } }); return; }
+      const option = String((body && body.option) || '').toLowerCase();
+      if (!['always', 'once', 'deny'].includes(option)) { sendJson(res, 400, { ok: false, error: { code: 'BAD_OPTION', message: 'option 必须是 always / once / deny' } }); return; }
+      if (!body || body.confirm !== true) { sendJson(res, 400, { ok: false, error: { code: 'CONFIRM_REQUIRED', message: '需要 {"confirm":true} 才会点击权限按钮（先用 /probe 查看 permissionPrompt）' } }); return; }
+      const result = await enqueue('clickPermission', { option, confirm: true }, 30000);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/tasks') {
+      let body;
+      try { body = await readJson(req); } catch (e) { sendJson(res, 400, { ok: false, error: { code: 'BAD_REQUEST', message: String((e && e.message) || e) } }); return; }
+      const resp = submitAsyncTask(body || {});
+      sendJson(res, resp.status, resp.body);
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/tasks') {
+      const limitParam = url.searchParams.get('limit');
+      const limit = limitParam != null ? clamp(Number(limitParam) || 50, 1, 500) : 50;
+      sendJson(res, 200, { ok: true, data: { tasks: taskStore.listTasks({ limit }) } });
+      return;
+    }
+
+    const cancelMatch = req.method === 'POST' ? pathname.match(/^\/tasks\/([^/]+)\/cancel$/) : null;
+    if (cancelMatch) {
+      const taskId = decodeURIComponent(cancelMatch[1]);
+      const task = taskStore.getTask(taskId);
+      if (!task) {
+        sendJson(res, 404, { ok: false, error: { code: 'TASK_NOT_FOUND', message: '任务不存在: ' + taskId } });
+        return;
+      }
+      if (task.status !== 'queued') {
+        sendJson(res, 409, { ok: false, error: { code: 'NOT_CANCELLABLE', message: '任务当前状态为 ' + task.status + '，无法取消' } });
+        return;
+      }
+      const idx = state.queue.findIndex((j) => j.meta && j.meta.taskId === taskId);
+      if (idx === -1) {
+        sendJson(res, 409, { ok: false, error: { code: 'NOT_CANCELLABLE', message: '任务已开始执行，无法取消' } });
+        return;
+      }
+      const [removed] = state.queue.splice(idx, 1);
+      removed.cancelled = true;
+      const updated = taskStore.markCancelled(taskId);
+      removed.resolve({ ok: false, error: { code: 'CANCELLED', message: '任务已取消' } });
+      sendJson(res, 200, { ok: true, data: updated });
+      return;
+    }
+
+    const taskMatch = req.method === 'GET' ? pathname.match(/^\/tasks\/([^/]+)$/) : null;
+    if (taskMatch) {
+      const taskId = decodeURIComponent(taskMatch[1]);
+      const task = taskStore.getTask(taskId, { refreshResult: true });
+      if (!task) {
+        sendJson(res, 404, { ok: false, error: { code: 'TASK_NOT_FOUND', message: '任务不存在: ' + taskId } });
+        return;
+      }
+      sendJson(res, 200, { ok: true, data: task });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/workers') {
+      sendJson(res, 200, { ok: true, data: { workers: taskStore.listWorkers() } });
+      return;
+    }
+
+    const followupMatch = req.method === 'POST' ? pathname.match(/^\/workers\/([^/]+)\/followup$/) : null;
+    if (followupMatch) {
+      const workerId = decodeURIComponent(followupMatch[1]);
+      const worker = taskStore.getWorker(workerId);
+      if (!worker) {
+        sendJson(res, 404, { ok: false, error: { code: 'WORKER_NOT_FOUND', message: 'Worker 不存在: ' + workerId } });
+        return;
+      }
+      let body;
+      try { body = await readJson(req); } catch (e) { sendJson(res, 400, { ok: false, error: { code: 'BAD_REQUEST', message: String((e && e.message) || e) } }); return; }
+      const resp = submitAsyncTask(body || {}, { forcedWorker: worker, forceFollowup: true });
+      sendJson(res, resp.status, resp.body);
+      return;
+    }
+
+    const workerMatch = req.method === 'GET' ? pathname.match(/^\/workers\/([^/]+)$/) : null;
+    if (workerMatch) {
+      const workerId = decodeURIComponent(workerMatch[1]);
+      const worker = taskStore.getWorker(workerId);
+      if (!worker) {
+        sendJson(res, 404, { ok: false, error: { code: 'WORKER_NOT_FOUND', message: 'Worker 不存在: ' + workerId } });
+        return;
+      }
+      sendJson(res, 200, { ok: true, data: worker });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/') {
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('Gemini Bridge relay v' + VERSION + '\nEndpoints: GET /status, POST /ask, POST /probe, POST /permission, POST /cleanup, POST /tasks, GET /tasks, GET /tasks/:id, POST /tasks/:id/cancel, GET /workers, POST /workers/:id/followup (HTTP JSON, 127.0.0.1 only)\nExtension WebSocket: ws://127.0.0.1:' + PORT + '/ws\n');
+      return;
+    }
+
+    sendJson(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: '未知接口: ' + req.method + ' ' + pathname } });
+  } catch (e) {
+    log('http handler error', e);
+    try { sendJson(res, 500, { ok: false, error: { code: 'INTERNAL_ERROR', message: String((e && e.message) || e) } }); } catch (_) { /* ignore */ }
+  }
+});
+
+server.on('upgrade', (req, socket) => {
+  try {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname !== '/ws') { socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
+    if (!hostAllowed(req)) { socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
+    if (TOKEN && url.searchParams.get('token') !== TOKEN) { socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
+    const key = req.headers['sec-websocket-key'];
+    if (!key) { socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
+    socket.write(
+      'HTTP/1.1 101 Switching Protocols\r\n' +
+      'Upgrade: websocket\r\n' +
+      'Connection: Upgrade\r\n' +
+      'Sec-WebSocket-Accept: ' + acceptKey(key) + '\r\n\r\n'
+    );
+    const ws = new MiniWebSocket(socket);
+    attachExtension(ws, req);
+  } catch (e) {
+    log('upgrade error', e);
+    try { socket.destroy(); } catch (_) { /* ignore */ }
+  }
+});
+
+server.on('error', (e) => {
+  if (e && e.code === 'EADDRINUSE') {
+    console.error('端口 ' + PORT + ' 已被占用。请先停止占用该端口的进程，或设置 GB_PORT 使用其他端口（扩展弹窗里的中继地址要同步修改）。');
+  } else {
+    console.error('服务启动失败:', e);
+  }
+  process.exit(1);
+});
+
+server.listen(PORT, HOST, () => {
+  console.log('Gemini Bridge relay v' + VERSION);
+  console.log('  HTTP API : http://' + HOST + ':' + PORT + '  (POST /ask, POST /probe, GET /status)');
+  console.log('  Extension: ws://' + HOST + ':' + PORT + '/ws');
+  console.log('  Pacing   : ask interval ' + MIN_INTERVAL_MS + 'ms + random 0..' + JITTER_MS + 'ms, daily limit ' + (DAILY_LIMIT > 0 ? DAILY_LIMIT : 'unlimited'));
+  console.log('  Token    : ' + (TOKEN ? 'required (GB_TOKEN)' : 'not set (loopback only)'));
+  console.log('等待浏览器扩展连接…（在 Edge 的 edge://extensions 或 Chrome 的 chrome://extensions 加载 extension 目录后会自动连上）');
+});
+
+process.on('SIGINT', () => { log('shutting down'); server.close(); process.exit(0); });
+process.on('SIGTERM', () => { log('shutting down'); server.close(); process.exit(0); });

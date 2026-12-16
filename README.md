@@ -1,4 +1,4 @@
-# Gemini Bridge — 把 Gemini / ChatGPT 网页端挂载为本地 Agent 的异步 Subagent / Worker
+# Gemini Bridge — Mount Gemini & ChatGPT Web as Async Subagents for Local Coding Agents
 
 <p align="left">
   <img src="https://img.shields.io/badge/version-v0.3.0-2ea44f?style=for-the-badge" alt="Version" />
@@ -11,133 +11,135 @@
   <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="License MIT" />
 </p>
 
-**Gemini Bridge** 是一个零外部 npm 依赖的本地桥接与编排层：它把你浏览器中真实登录的 **Gemini** 与 **ChatGPT** 网页端封装为标准的 **Local MCP Server** 和 **HTTP/CLI 接口**，支持**多模态本地文件上传**（图片、PDF、音视频、代码包等），让本地调度 Agent（Codex CLI、Claude Code、Antigravity、Cursor 等）可以将研究、审查、多模态分析或自主编码任务异步派发给网页端执行。
+**English** | [简体中文](README.zh-CN.md)
 
-当网页端挂载了原生工具连接器（如 `@webcodex` 或任意远程 MCP Connector）时，配合本扩展内置的**权限卡自动放行（`autoAllow`）**、**独立 Git Worktree 隔离**与**双重完成判停（`result.json` + `<<TASK_DONE>>`）**，网页端 Gemini 可以作为异步编码 Worker 独立完成改代码、跑测试并回传结构化结果。
+**Gemini Bridge** is a zero-dependency local bridge and orchestration layer that turns your real logged-in **Gemini** (`gemini.google.com`) and **ChatGPT** (`chatgpt.com`) browser sessions into a standard **Local MCP Server**, **HTTP API**, and **CLI**—complete with **multimodal local file upload** (images, PDFs, audio, video, code) and **asynchronous subagent / worker scheduling** for local coding agents (Codex CLI, Claude Code, Antigravity, Cursor, Windsurf, etc.).
 
-> **风控与合规提示**：网页端自动化属于非官方用法，请仅用于**个人低频辅助**，并**避免使用主力 Google 账号**。本项目在中继与扩展两层均内置了**严格单并发串行锁**、**默认 15～30 秒随机冷却间隔**（`GB_MIN_INTERVAL_MS=15000` + `GB_JITTER_MS=15000`）以及**默认每日 100 次调用上限**（`GB_DAILY_LIMIT=100`）。
+When your web session has a native remote MCP / tool connector enabled (such as `@webcodex` or any custom remote MCP connector), Gemini Bridge pairs it with an **always-on permission auto-approval watcher (`autoAllow`)**, **isolated Git worktrees**, **persistent `workerId ↔ chatUrl` session tracking**, and **dual completion detection (`result.json` + `<<TASK_DONE>>`)** so the web model can act as an autonomous coding subagent while your local orchestrator reviews `git diff` and structured results.
+
+> **Account Safety & Risk-Control Notice**: Web UI automation is unofficial. Use it strictly for **low-frequency personal assistance** and **avoid using your primary Google / OpenAI account**. Both the relay and extension enforce **strict single concurrency (`concurrency = 1`)**, a **randomized 15–30s cooldown** (`GB_MIN_INTERVAL_MS=15000` + `GB_JITTER_MS=15000`), and a **default cap of 100 asks/day** (`GB_DAILY_LIMIT=100`).
 
 ---
 
-## 1. 整体架构
+## 1. Architecture
 
 ```text
-本地调度 Agent (Codex / Claude Code / Antigravity / Cursor)
+Local Orchestrator Agent (Codex / Claude Code / Antigravity / Cursor)
   │  stdio MCP Tools:
   │    gemini_worker_submit / status / followup / list / cancel
   ▼
-Local MCP Server (mcp/server.mjs，零依赖 Node ESM)
+Local MCP Server (mcp/server.mjs, zero-dependency Node ESM)
   │  HTTP 127.0.0.1:8765 (/tasks, /workers, /ask, /probe, /status)
   ▼
-本地中继 Relay (relay/server.mjs + relay/task-store.mjs)
-  ├── 持久化状态 (.gemini-bridge/state.json): workerId ↔ geminiUrl ↔ worktree/branch
-  ├── 严格单并发调度泵 (concurrency=1 + 15~30s 随机冷却 + 每日配额)
-  ├── 自动拼装 Worker 契约 (可选 GB_PROMPT_PREFIX=@webcodex + resultFile + <<TASK_DONE>>)
-  └── 仅绑定回环地址 127.0.0.1，不接触 Cookie，不做外部网络请求
+Local Relay (relay/server.mjs + relay/task-store.mjs)
+  ├── Persistent state (.gemini-bridge/state.json): workerId ↔ provider ↔ chatUrl ↔ worktree/branch
+  ├── Strictly serial pump (concurrency=1 + 15–30s randomized cooldown + daily quota)
+  ├── Worker prompt contract (optional GB_PROMPT_PREFIX=@webcodex + resultFile + <<TASK_DONE>>)
+  ├── Multimodal attachment validation & lazy base64 transport over loopback WebSocket
+  └── Loopback-only (127.0.0.1), never reads cookies, zero outbound network calls
   │  WebSocket (ws://127.0.0.1:8765/ws)
   ▼
-浏览器扩展 (extension/background.js + extension/content.js, MV3)
-  ├── 复用现有 Gemini 标签页，按 chatUrl 精准切回原对话继续返工
-  ├── 常驻 autoAllow watcher：遇到权限询问卡随机等待 1–2s 自动点击“始终允许”
-  └── 双重完成判停：未见 <<TASK_DONE>> 时拉长工具间隙容忍窗口，防多轮 MCP 调用假完成
+Browser Extension (extension/background.js + extension/content.js, MV3)
+  ├── Reuses existing Gemini / ChatGPT tabs; routes follow-ups back to saved chatUrl
+  ├── Uploads local files via <input type="file"> DataTransfer (with paste/drop fallback)
+  ├── Always-on autoAllow watcher: waits 1–2s and clicks "Always allow" on MCP permission cards
+  └── Dual completion check: extends tool-call gap tolerance until <<TASK_DONE>> appears
   │
   ▼
-真实登录的 Gemini 网页端 ──(原生 Tool Calling，如 @webcodex)──▶ 独立 Git Worktree
+Logged-in Gemini / ChatGPT Web Session ──(Native Tool Calling, e.g. @webcodex)──▶ Isolated Git Worktree
 ```
 
 ---
 
-## 2. 目录结构
+## 2. Repository Layout
 
 ```text
 gemini-bridge/
-├── extension/                # Chrome / Edge 通用 Manifest V3 扩展
-│   ├── manifest.json
-│   ├── background.js         # 全局串行锁、限频/配额持久化、chatUrl 会话路由
-│   ├── content.js            # DOM 交互、随机延迟、常驻 autoAllow、双重判停
-│   └── popup.html / popup.js # 状态面板（中继连接、今日配额与冷却区间）
+├── extension/                # Chrome / Edge Manifest V3 extension
+│   ├── manifest.json         # Supports gemini.google.com, chatgpt.com, chat.openai.com
+│   ├── background.js         # Global serial lock, persisted daily quota/cooldown, chatUrl routing
+│   ├── content.js            # Gemini & ChatGPT adapters, file upload, autoAllow, dual completion
+│   └── popup.html / popup.js # Live connection status, daily quota & cooldown panel
 ├── relay/
-│   ├── server.mjs            # 本地中继（HTTP API + WebSocket + 异步任务调度泵）
-│   ├── task-store.mjs        # 持久化 Worker/Task 状态与 Prompt 契约包装
-│   └── ws.mjs                # 零依赖 WebSocket 服务端
+│   ├── server.mjs            # Local HTTP API + WebSocket relay + serial async task pump
+│   ├── task-store.mjs        # Persistent worker/task store & prompt contract wrapper
+│   └── ws.mjs                # Zero-dependency RFC 6455 WebSocket server
 ├── mcp/
-│   └── server.mjs            # 零依赖 stdio MCP Server（暴露 5 个 Worker 工具）
+│   └── server.mjs            # Zero-dependency stdio JSON-RPC 2.0 MCP server (5 worker tools)
 ├── agent/
-│   └── ask.mjs               # CLI 客户端（支持异步派单/查询/追问与同步提问）
+│   └── ask.mjs               # CLI client (async worker submit/status/followup + sync ask)
+├── scripts/
+│   └── setup.mjs             # One-shot cross-platform setup script (relay + MCP + Skill)
 ├── tests/
-│   ├── protocol-test.mjs     # 中继协议与限频回归测试
-│   ├── worker-test.mjs       # 异步 Worker + 会话复用 + MCP stdio 集成测试
-│   └── e2e-chrome.mjs        # 真实 Chrome + 本地夹具页 E2E 测试
-├── SKILL.md                  # Agent Skill 规范（首次半自动引导安装 + 派单流程）
-├── start-relay.cmd           # Windows 快速启动中继
-├── gemini-ask.cmd            # Windows CLI 快捷脚本
+│   ├── protocol-test.mjs     # Relay protocol, serial queue & rate-limit tests
+│   ├── worker-test.mjs       # Async worker, chatUrl reuse, attachments & MCP stdio tests
+│   └── e2e-chrome.mjs        # Real Chrome + local fixture E2E test
+├── SKILL.md                  # Agent Skill (one-sentence setup + worker orchestration playbook)
+├── start-relay.cmd           # Windows helper to launch relay
+├── gemini-ask.cmd            # Windows CLI wrapper
+├── LICENSE                   # MIT License
 └── .gitignore
 ```
 
-**环境要求**：Node.js ≥ 18（推荐 ≥ 22，使用内置 `fetch` 与 `WebSocket`，**零第三方 npm 依赖**），Chrome 或 Edge 浏览器。
+**Requirements**: **Node.js ≥ 18** (recommended ≥ 22; uses built-in `fetch` and `WebSocket`, **zero `npm install` needed**) and **Chrome or Edge**.
 
 ---
 
-## 3. 快速开始
+## 3. Quick Start
 
-### 方式 0：交给 Agent 一句话自动部署（最省事）
+### Option 0: One-Sentence Agent Auto-Deployment (Fastest)
 
-把仓库 clone 下来后，直接对你的本地 Agent（Antigravity / Claude Code / Codex / Cursor）说一句：
+Clone the repository, then tell your local agent (Antigravity / Claude Code / Codex / Cursor):
 
-> **“按 `gemini-bridge/SKILL.md` 帮我部署并启用 gemini-bridge”**
+> **"Deploy and enable gemini-bridge following `gemini-bridge/SKILL.md`."**
 
-Agent 会自动执行零依赖引导脚本 [scripts/setup.mjs](scripts/setup.mjs)（检查 Node、后台启动中继、合并写入 MCP 配置、安装全局 Skill），最后只提示你把 `extension/` 目录加载到浏览器一次即可。
+Your agent will run the zero-dependency bootstrap script [scripts/setup.mjs](scripts/setup.mjs) (verifies Node.js, starts the background relay, merges `gemini-bridge-worker` into your MCP config, and installs `SKILL.md`), and guide you through the one-time browser extension load.
 
-也可以自己一行运行引导脚本：
+You can also run the setup script directly:
 ```bash
 node scripts/setup.mjs --prefix @webcodex
 ```
 
 ---
 
-### 手动 3 步部署
+### Manual 3-Step Setup
 
-### 第一步：启动本地中继
-
+#### Step 1: Start the Local Relay
 ```bash
 node relay/server.mjs
-# Windows 也可直接运行: start-relay.cmd
+# On Windows, you can also run: start-relay.cmd
 ```
 
-如需默认自动在所有 Worker 任务开头加上 `@webcodex`（或其它网页端扩展前缀），启动前设置环境变量：
-
+To automatically prepend `@webcodex` (or another web tool mention) to every async worker task:
 ```bash
-# PowerShell
-$env:GB_PROMPT_PREFIX="@webcodex"
-node relay/server.mjs
-
 # bash / zsh
 GB_PROMPT_PREFIX="@webcodex" node relay/server.mjs
+
+# PowerShell
+$env:GB_PROMPT_PREFIX="@webcodex"; node relay/server.mjs
 ```
 
-### 第二步：加载浏览器扩展
+#### Step 2: Load the Browser Extension (One-Time)
+1. Open `chrome://extensions` or `edge://extensions`
+2. Enable **Developer mode**
+3. Click **Load unpacked** and select this repository's `extension/` folder
+4. Open and sign in to `https://gemini.google.com` (and/or `https://chatgpt.com`)
 
-1. 打开 `chrome://extensions` 或 `edge://extensions`；
-2. 开启 **开发者模式（Developer mode）**；
-3. 点击 **加载已解压的扩展程序（Load unpacked）**，选择本仓库的 `extension/` 目录；
-4. 在浏览器中打开并登录 `https://gemini.google.com`。
-
-### 第三步：验收连接
-
+#### Step 3: Verify Connection
 ```bash
 node agent/ask.mjs --status
 node agent/ask.mjs --probe
+# Optional for ChatGPT:
+node agent/ask.mjs --probe --provider chatgpt
 ```
-
-看到 `扩展连接: 是` 且 `--probe` 识别出 `editor` 与 `sendButtons` 即表示就绪。
 
 ---
 
-## 4. 接入本地 Agent（MCP & Skill）
+## 4. Connecting Your Local Agent (MCP, Skill & CLI)
 
-### 方式 A：作为 Local MCP Server 注册（推荐）
+### Option A: Local MCP Server (Recommended)
 
-在你的本地 Agent（Antigravity / Claude Code / Codex / Cursor）MCP 配置中添加：
+Add `gemini-bridge-worker` to your agent's MCP config (Antigravity `~/.gemini/config/mcp_config.json`, Cursor `~/.cursor/mcp.json`, etc.):
 
 ```json
 {
@@ -154,60 +156,74 @@ node agent/ask.mjs --probe
 }
 ```
 
-暴露的 5 个 MCP 工具：
-* `gemini_worker_submit`：提交异步任务（支持 `provider: "gemini" | "chatgpt"`、`attachments: ["本地文件路径"]` 多模态上传、`createWorktree: true` 自动 `git worktree add` 隔离、自定义 `promptPrefix`、`doneMarker`、`timeoutMs`），立即返回 `taskId / workerId / resultFile`。
-* `gemini_worker_status`：查询任务状态（`queued / running / done / failed / blocked / cancelled`）、`provider`、`geminiUrl`、`resultJson`、`uploadedAttachments`、`doneMarkerSeen`、`autoAllowed` 与完整文本。
-* `gemini_worker_followup`：对已有 `workerId` 追问返工（同样支持附带 `attachments`），自动复用其绑定的 `provider`、`geminiUrl`、`worktree` 与 `branch`。
-* `gemini_worker_list`：列出已知 Worker 与最近任务。
-* `gemini_worker_cancel`：取消仍在排队中的任务。
+Or register via CLI for Claude Code / Codex:
+```bash
+claude mcp add gemini-bridge-worker -e GB_PROMPT_PREFIX=@webcodex -- node /absolute/path/to/gemini-bridge/mcp/server.mjs
+codex mcp add gemini-bridge-worker -- node /absolute/path/to/gemini-bridge/mcp/server.mjs
+```
 
-### 方式 B：安装为 Agent Skill
+**Exposed MCP Tools (5)**:
+* `gemini_worker_submit`: Submit an async task (`prompt`, optional `provider`: `"gemini" | "chatgpt"`, `attachments`: local file paths, `promptPrefix`, `createWorktree: true` for automatic `git worktree add`, `repo`, `worktree`, `branch`, `workerId`, `doneMarker`, `timeoutMs`).
+* `gemini_worker_status`: Check task state (`queued / running / done / failed / blocked / cancelled`), `provider`, `geminiUrl`, `resultJson`, `uploadedAttachments`, `doneMarkerSeen`, `autoAllowed`, and full response text.
+* `gemini_worker_followup`: Send a revision/follow-up to an existing `workerId` (also supports `attachments` and `promptPrefix`), automatically reusing its saved `provider`, `geminiUrl`, `worktree`, and `branch`.
+* `gemini_worker_list`: List known workers and recent tasks.
+* `gemini_worker_cancel`: Cancel a still-queued task by `taskId`.
 
-将仓库中的 [SKILL.md](SKILL.md) 放入你的全局或项目 `.agents/skills/gemini-bridge/SKILL.md`，Agent 即可按手册自动完成状态自检、派单、轮询与 `git diff` 验收。
+### Option B: Install as an Agent Skill
 
-### 方式 C：CLI 命令行调用
+Copy [SKILL.md](SKILL.md) to `~/.agents/skills/gemini-bridge/SKILL.md` (or `.agents/skills/gemini-bridge/SKILL.md` in your workspace) so your agent follows the full dispatch → poll → `git diff` verify → follow-up workflow automatically.
+
+### Option C: CLI Usage
 
 ```bash
-# 异步派单（支持 --provider gemini|chatgpt 与可重复 --file 上传本地多模态附件）
-node agent/ask.mjs --submit --provider chatgpt --file ./screenshot.png --file ./spec.pdf "结合截图和文档给出修改建议"
+# Async task with ChatGPT + local multimodal attachments (repeatable --file)
+node agent/ask.mjs --submit --provider chatgpt --file ./screenshot.png --file ./spec.pdf "Compare the screenshot against the spec"
 
-# 异步编码派单（独立 worktree）
-node agent/ask.mjs --submit --worktree /path/to/worktree "分析 auth 模块并补充单元测试"
+# Async coding task targeting a dedicated git worktree
+node agent/ask.mjs --submit --worktree /path/to/worktree "Add unit tests for auth.mjs"
 
-# 查询任务状态与 resultJson
+# Check task status & structured resultJson
 node agent/ask.mjs --task <taskId> --json
 
-# 在同一个 Gemini 对话中追问返工
-node agent/ask.mjs --followup <workerId> "请把刚才失败的边界用例一并修掉"
+# Follow up in the exact same web conversation
+node agent/ask.mjs --followup <workerId> "Fix the remaining edge case"
 
-# 查看所有 Worker
+# List active workers
 node agent/ask.mjs --workers
 
-# 同步轻量问答（默认复用当前对话）
-node agent/ask.mjs "用三句话总结 Raft 的选主流程"
+# Lightweight synchronous ask (reuses current chat by default)
+node agent/ask.mjs "Explain Raft leader election in 3 bullet points"
 ```
 
 ---
 
-## 5. 常用环境变量
+## 5. Environment Variables
 
-| 变量名 | 默认值 | 说明 |
+| Variable | Default | Description |
 | :--- | :--- | :--- |
-| `GB_PORT` | `8765` | 本地中继监听端口（仅绑定 `127.0.0.1`） |
-| `GB_TOKEN` | *(空)* | 可选访问令牌；设置后 HTTP 与 WebSocket 均需携带校验 |
-| `GB_MIN_INTERVAL_MS` | `15000` | 两次提问的最小冷却间隔（毫秒） |
-| `GB_JITTER_MS` | `15000` | 附加随机抖动上限（毫秒，默认总冷却 15～30 秒） |
-| `GB_DAILY_LIMIT` | `100` | 每日调用上限（设为 `0` 关闭限制） |
-| `GB_PROMPT_PREFIX` | *(空)* | 异步任务自动添加的首行前缀（例如 `@webcodex`） |
-| `GB_STATE_DIR` | `.gemini-bridge` | Worker/Task 状态与 `results/*.json` 持久化目录 |
+| `GB_PORT` | `8765` | Local relay port (binds strictly to `127.0.0.1`) |
+| `GB_TOKEN` | *(empty)* | Optional auth token enforced on both HTTP and WebSocket |
+| `GB_MIN_INTERVAL_MS` | `15000` | Minimum cooldown between asks in milliseconds |
+| `GB_JITTER_MS` | `15000` | Additional random jitter cap in milliseconds (default 15–30s total) |
+| `GB_DAILY_LIMIT` | `100` | Daily ask quota (`0` disables the cap) |
+| `GB_PROMPT_PREFIX` | *(empty)* | Optional first-line prefix auto-prepended to async tasks (e.g. `@webcodex`) |
+| `GB_MAX_ATTACHMENTS` | `10` | Maximum files per request |
+| `GB_MAX_FILE_MB` | `20` | Maximum size per attachment in MB |
+| `GB_STATE_DIR` | `.gemini-bridge` | Directory for persisted `state.json` and `results/*.json` |
 
 ---
 
-## 6. 运行自动化测试
+## 6. Running Tests
 
-测试使用隔离端口（`18765` / `18766`）和临时状态目录，不会干扰 `8765` 上运行的中继：
+Tests run on isolated ports (`18765` / `18766`) with temporary state directories and do not interfere with a running relay on `8765`:
 
 ```bash
 node tests/protocol-test.mjs
 node tests/worker-test.mjs
 ```
+
+---
+
+## License
+
+[MIT](LICENSE)

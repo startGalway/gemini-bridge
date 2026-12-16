@@ -170,9 +170,18 @@ node agent/ask.mjs --probe --provider chatgpt
 * `gemini_worker_list`：列出已知 Worker 与最近任务。
 * `gemini_worker_cancel`：取消仍在排队中的任务。
 
-### 方式 B：安装为 Agent Skill
+### 方式 B：安装为 Agent Skill + 常驻调度优先规则
 
-将仓库中的 [SKILL.md](SKILL.md) 放入你的全局或项目 `.agents/skills/gemini-bridge/SKILL.md`，Agent 即可按手册自动完成状态自检、派单、轮询与 `git diff` 验收。
+1. 将仓库中的 [SKILL.md](SKILL.md) 放入你的全局或项目 `.agents/skills/gemini-bridge/SKILL.md`，Agent 即可按手册自动完成状态自检、派单、轮询与 `git diff` 验收。
+2. **强制“本地 Agent 只调度，执行优先走 `gemini-bridge`”（推荐）**：由于 Skill 为按需触发，建议把下面这段简短规则贴进你的全局或项目 `AGENTS.md` / `GEMINI.md` / `CLAUDE.md` 中，让本地 Agent 默认优先派单执行：
+
+```markdown
+## Subagent 调度规则（gemini-bridge）
+- 本地 Agent 默认作为调度器：只负责需求拆解、派单、轮询状态、审查 `git diff` / `resultJson` 与最终合入。
+- 遇到执行层面任务（多文件编码、重构、补测试、深度调研、图片/PDF/音视频多模态分析），优先调用 `gemini-bridge-worker`（改代码时开启 `createWorktree: true`）委派给网页端 Subagent 执行，而不是全部在本地直接执行。
+- 验收不通过或需要返工时，优先用 `gemini_worker_followup` 复用同一个 `workerId` 会话继续修改。
+- 仅在简单单行改动、中继/扩展离线、触达每日上限（`DAILY_LIMIT_EXCEEDED`）或用户明确要求本地直出时，才由本地 Agent 亲自兜底执行。
+```
 
 ### 方式 C：CLI 命令行调用
 

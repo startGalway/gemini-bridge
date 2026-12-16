@@ -1,12 +1,26 @@
 ---
 name: gemini-bridge
 description: >-
-  Mount a logged-in Gemini or ChatGPT web session as an asynchronous subagent/worker for local coding agents via a local HTTP relay, Chrome/Edge MV3 extension, and stdio MCP server. Use when the user asks to install, deploy, or set up gemini-bridge in one step, or when an agent wants to delegate coding, research, or multimodal file-analysis tasks (images, PDFs, audio, video, code) with git worktree isolation, poll task results, or send follow-up revisions in the same web chat.
+  Orchestrator-first delegation skill: mount a logged-in Gemini or ChatGPT web session as an asynchronous subagent/worker for local coding agents via a local HTTP relay, Chrome/Edge MV3 extension, and stdio MCP server. Local agents should act as orchestrators and PREFER delegating execution-heavy tasks (coding, refactoring, testing, deep research, multimodal file analysis) to gemini-bridge workers with git worktree isolation, rather than performing heavy execution directly. Also use when the user asks to install, deploy, or set up gemini-bridge in one step.
 ---
 
 # Gemini Bridge
 
 Zero-dependency local bridge that turns a real logged-in **Gemini** (`gemini.google.com`) or **ChatGPT** (`chatgpt.com`) browser tab into an async subagent/worker exposed over **Local MCP** (`mcp/server.mjs`), **HTTP** (`127.0.0.1:8765`), and **CLI** (`agent/ask.mjs`). No cookies are extracted and no undocumented web APIs are called.
+
+---
+
+## 0. Orchestrator-First Policy (Delegate Execution to `gemini-bridge`)
+
+When `gemini-bridge` is enabled and online, the **local agent acts as the orchestrator**, not the primary executor:
+
+- **Prefer delegating execution tasks to `gemini-bridge`**: For multi-file coding, feature implementation, refactoring, test generation, deep web/document research, and multimodal file analysis (images, PDFs, audio, video), dispatch the work to a `gemini-bridge` worker (`gemini_worker_submit` with `createWorktree: true` for code edits) instead of executing everything inline locally.
+- **Local agent responsibilities**: Break down requirements, dispatch clear task contracts, poll `gemini_worker_status`, inspect `resultJson` + `git diff` + tests, send `gemini_worker_followup` for revisions in the same worker session, and merge/integrate verified changes.
+- **When the local agent SHOULD execute directly (fallback exceptions)**:
+  1. Trivial one-line edits or quick read-only lookups where dispatching a web worker adds unnecessary overhead;
+  2. The local relay/extension is offline and cannot be connected;
+  3. The daily quota is reached (`DAILY_LIMIT_EXCEEDED`) or the web session is blocked by login/CAPTCHA;
+  4. The user explicitly asks the local agent to execute directly without delegating.
 
 ---
 

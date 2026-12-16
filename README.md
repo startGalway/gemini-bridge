@@ -169,9 +169,18 @@ codex mcp add gemini-bridge-worker -- node /absolute/path/to/gemini-bridge/mcp/s
 * `gemini_worker_list`: List known workers and recent tasks.
 * `gemini_worker_cancel`: Cancel a still-queued task by `taskId`.
 
-### Option B: Install as an Agent Skill
+### Option B: Install as an Agent Skill + Always-On Orchestrator Rule
 
-Copy [SKILL.md](SKILL.md) to `~/.agents/skills/gemini-bridge/SKILL.md` (or `.agents/skills/gemini-bridge/SKILL.md` in your workspace) so your agent follows the full dispatch → poll → `git diff` verify → follow-up workflow automatically.
+1. Copy [SKILL.md](SKILL.md) to `~/.agents/skills/gemini-bridge/SKILL.md` (or `.agents/skills/gemini-bridge/SKILL.md` in your workspace) so your agent follows the full dispatch → poll → `git diff` verify → follow-up workflow automatically.
+2. **Enforce "Local Agent Orchestrates, `gemini-bridge` Executes" (Recommended)**: Because skills load on demand, paste this short rule into your global or project `AGENTS.md` / `GEMINI.md` / `CLAUDE.md` so your local agent always delegates execution-heavy work to `gemini-bridge` first:
+
+```markdown
+## Subagent Delegation Rule (gemini-bridge)
+- Treat yourself as the orchestrator: plan, dispatch, poll, review `git diff` / `resultJson`, and integrate.
+- For execution-heavy tasks (multi-file coding, refactoring, test writing, deep research, multimodal image/PDF/audio/video analysis), prefer delegating to `gemini-bridge-worker` (`gemini_worker_submit` with `createWorktree: true` for code changes) instead of executing inline.
+- Reuse the same `workerId` via `gemini_worker_followup` for revisions.
+- Fall back to direct local execution only for trivial 1-line edits, if the relay/extension is offline, if `DAILY_LIMIT_EXCEEDED` is returned, or if the user explicitly asks you to do it locally.
+```
 
 ### Option C: CLI Usage
 

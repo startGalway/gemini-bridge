@@ -48,7 +48,7 @@ When a user says **"deploy/install/set up gemini-bridge"** (or before first use 
    # Optional for ChatGPT:
    node <dir>/agent/ask.mjs --probe --provider chatgpt
    ```
-   Confirm `extensionConnected` is `true` and `editor` / `sendButtons` are detected.
+   Confirm `extensionConnected` is `true` and `editor` is non-null (note: when the Gemini input box is empty, `sendButtons` may be `[]` because Gemini hides the send button until text is entered — that is normal).
 
 ---
 

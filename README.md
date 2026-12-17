@@ -42,7 +42,7 @@ Local Relay (relay/server.mjs + relay/task-store.mjs)
 Browser Extension (extension/background.js + extension/content.js, MV3)
   ├── Reuses existing Gemini / ChatGPT tabs; routes follow-ups back to saved chatUrl
   ├── Uploads local files via <input type="file"> DataTransfer (with paste/drop fallback)
-  ├── Always-on autoAllow watcher: waits 1–2s and clicks "Always allow" on MCP permission cards
+  ├── Always-on autoAllow watcher: waits 1–2s and approves MCP permission cards — "始终允许" (always), or the generic "允许" / "Allow" on two-button prompts (e.g. Webcodex "search webcodex resources", "拒绝 / 允许"); one-time-only buttons are not auto-clicked
   └── Dual completion check: extends tool-call gap tolerance until <<TASK_DONE>> appears
   │
   ▼
@@ -132,6 +132,8 @@ node agent/ask.mjs --probe
 # Optional for ChatGPT:
 node agent/ask.mjs --probe --provider chatgpt
 ```
+
+Confirm `extensionConnected` is `true` and `editor` is non-null (when the Gemini input box is empty, `sendButtons` may be `[]` until text is entered — that is normal).
 
 ---
 

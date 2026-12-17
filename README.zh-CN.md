@@ -42,7 +42,7 @@ Local MCP Server (mcp/server.mjs，零依赖 Node ESM)
 浏览器扩展 (extension/background.js + extension/content.js, MV3)
   ├── 复用现有 Gemini / ChatGPT 标签页，按 chatUrl 精准切回原对话继续返工
   ├── 通过 <input type="file"> DataTransfer 上传附件（含 paste/drop 兜底，无系统弹窗）
-  ├── 常驻 autoAllow watcher：遇到权限询问卡随机等待 1–2s 自动点击“始终允许”
+  ├── 常驻 autoAllow watcher：遇到权限询问卡随机等待 1–2s 自动放行——“始终允许”（always），或两按钮权限卡（如 Webcodex 的“search webcodex resources / work on project”，按钮“拒绝 / 允许”）里的通用“允许”（allow）；仅限单次的“允许一次”不会被自动点
   └── 双重完成判停：未见 <<TASK_DONE>> 时拉长工具间隙容忍窗口，防多轮 MCP 调用假完成
   │
   ▼
@@ -138,7 +138,7 @@ node agent/ask.mjs --probe
 node agent/ask.mjs --probe --provider chatgpt
 ```
 
-看到 `扩展连接: 是` 且 `--probe` 识别出 `editor` 与 `sendButtons` 即表示就绪。
+看到 `扩展连接: 是` 且 `--probe` 返回的 `editor` 非空即表示就绪（输入框为空时 Gemini 会暂时隐藏发送按钮，`sendButtons: []` 属正常现象）。
 
 ---
 

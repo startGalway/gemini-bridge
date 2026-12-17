@@ -197,13 +197,19 @@
 
   // ---------------------------------------------------------------------------
   // Permission prompts (e.g. "Webcodex 要允许 Gemini 使用“edit project files”吗？"
-  // with 不允许 / 允许一次 / 始终允许). Detection is read-only. Clicking only happens
-  // on an explicit clickPermission command that carries confirm:true.
+  // with 不允许 / 允许一次 / 始终允许, or the two-button English card
+  // "Let Gemini use "search webcodex resources" from Webcodex" with 拒绝 / 允许).
+  // Detection is read-only. Clicking only happens on an explicit clickPermission
+  // command that carries confirm:true (or from the auto-allow watcher).
   // ---------------------------------------------------------------------------
   const PERMISSION_LABELS = {
+    // Persistent / full grant
     always: ['始终允许', '总是允许', '一律允许', 'always allow', 'allow always', 'always'],
-    once: ['允许一次', '仅此一次', 'allow once', 'allow this time', 'allow'],
-    deny: ['不允许', '拒绝', '禁止', "don't allow", 'don’t allow', 'block', 'deny'],
+    // Generic two-button prompt: 拒绝 / 允许 ("Let Gemini use … from Webcodex")
+    allow: ['允许', '允许此操作', '同意', 'allow', 'approve', 'accept'],
+    // Explicit one-time grant — detected, but never auto-clicked
+    once: ['允许一次', '仅此一次', 'allow once', 'allow this time'],
+    deny: ['不允许', '拒绝', '禁止', 'decline', "don't allow", 'don’t allow', 'block', 'deny'],
   };
 
   function accessibleTextOf(btn) {
@@ -243,7 +249,7 @@
       if (optionKindsWithin(ctx).size < 2) continue;
       if (!bar) bar = ctx;
       const txt = normText(ctx.innerText || '');
-      if (txt.length >= 16 && txt.length <= 3000 && /(要允许|允许\s*Gemini|权限|permission|allow\s+gemini|edit project|webcodex|是否允许|请求访问)/i.test(txt)) { best = ctx; break; }
+      if (txt.length >= 16 && txt.length <= 3000 && /(要允许|允许\s*Gemini|权限|permission|allow\s+gemini|let\s+gemini|gemini\s+use|tool:|edit project|webcodex|是否允许|请求访问)/i.test(txt)) { best = ctx; break; }
     }
     const target = best || bar;
     if (!target) return '';
@@ -293,7 +299,7 @@
 
   async function clickPermission(payload) {
     const option = String((payload && payload.option) || '').toLowerCase();
-    if (!PERMISSION_LABELS[option]) throw new BridgeError('BAD_OPTION', 'option 必须是 always / once / deny');
+    if (!PERMISSION_LABELS[option]) throw new BridgeError('BAD_OPTION', 'option 必须是 always / allow / once / deny');
     if (!payload || payload.confirm !== true) throw new BridgeError('CONFIRM_REQUIRED', '未确认：需要 confirm:true 才会点击权限按钮');
     const controls = collectPermissionControls();
     const matches = controls.filter((c) => c.option === option && !isDisabled(c.btn));
@@ -317,15 +323,28 @@
     return { clicked: true, ...before, dismissed };
   }
 
-  // Returns the single actionable "始终允许" control inside a permission prompt, or null.
-  function findPendingAlwaysControl() {
+  // Returns the single actionable auto-approve control inside a pending permission prompt, or null.
+  // Priority inside one prompt: "始终允许" (always) > generic "允许" / "Allow" (allow).
+  // Explicit one-time buttons ("允许一次" / "Allow once") are never auto-clicked.
+  function findPendingAutoAllowControl() {
     const controls = collectPermissionControls();
-    const pendingAlways = controls.filter((c) => c.option === 'always' && !isDisabled(c.btn));
-    if (pendingAlways.length !== 1) return null;
-    const target = pendingAlways[0];
-    const kinds = new Set(controls.filter((c) => c.contextText === target.contextText).map((c) => c.option));
-    if (kinds.size < 2) return null;
-    return target;
+    const groups = new Map();
+    for (const c of controls) {
+      if (!groups.has(c.contextText)) groups.set(c.contextText, []);
+      groups.get(c.contextText).push(c);
+    }
+    const targets = [];
+    for (const list of groups.values()) {
+      const kinds = new Set(list.map((c) => c.option));
+      if (kinds.size < 2) continue;
+      const pending = list.filter((c) => !isDisabled(c.btn));
+      let target = pending.filter((c) => c.option === 'always');
+      if (!target.length) target = pending.filter((c) => c.option === 'allow');
+      if (target.length > 1) return null; // ambiguous inside this prompt -> click nothing
+      if (target.length === 1) targets.push(target[0]);
+    }
+    if (targets.length !== 1) return null;
+    return targets[0];
   }
 
   // ---------------------------------------------------------------------------
@@ -334,7 +353,8 @@
   // MutationObserver; an initial scan plus a slow safety-net interval cover cards
   // that already existed when the script was injected (on-demand injection) or
   // attribute-only enabling/disabling of buttons.
-  //   detect pending "始终允许"  ->  wait random 1000–2000 ms  ->  re-validate  ->  click once.
+  //   detect pending auto-allow ("始终允许" or generic "允许"/"Allow")
+  //     ->  wait random 1000–2000 ms  ->  re-validate  ->  click once.
   // Every new prompt button gets its own random delay; a button already attempted is
   // never retried. `ask --no-auto-allow` pauses the watcher only for that ask.
   // ---------------------------------------------------------------------------
@@ -381,14 +401,14 @@
       recordAutoAllow({ delayMs, source: 'watcher', skipped: true, reason: '按钮在等待期间已消失或禁用，未点击' });
       return;
     }
-    const cur = findPendingAlwaysControl();
+    const cur = findPendingAutoAllowControl();
     if (!cur || cur.btn !== btn) {
       recordAutoAllow({ delayMs, source: 'watcher', skipped: true, reason: '等待期间权限卡已变化，未点击' });
       return;
     }
     autoAllowState.clicking = true;
     try {
-      const res = await clickPermission({ option: 'always', confirm: true });
+      const res = await clickPermission({ option: cur.option, confirm: true });
       autoAllowState.lastClickedAt = now();
       recordAutoAllow({ delayMs, source: 'watcher', ...res });
       try { console.log('[GeminiBridge] auto-allowed permission prompt', JSON.stringify({ delayMs, label: res.label, dismissed: res.dismissed })); } catch (_) { /* ignore */ }
@@ -405,7 +425,7 @@
     autoAllowState.lastScanAt = now();
     if (!autoAllowState.started || autoAllowState.suppressCount > 0) return;
     if (autoAllowState.timer || autoAllowState.clicking) return;
-    const pending = findPendingAlwaysControl();
+    const pending = findPendingAutoAllowControl();
     if (!pending || autoAllowState.tried.has(pending.btn)) return;
     const btn = pending.btn;
     const delayMs = randInt(1000, 2000);
@@ -981,7 +1001,7 @@
       const stopsNow = findStopButtons();
       const stopNow = stopsNow.length > 0;
       const tNow = now();
-      const pendingAlways = autoAllowSuppressed ? null : findPendingAlwaysControl();
+      const pendingAlways = autoAllowSuppressed ? null : findPendingAutoAllowControl();
       if (debug) {
         if (debug.samples.length < 800) {
           debug.samples.push({

@@ -70,6 +70,7 @@ export class TaskStore {
     this.stateFile = path.join(this.stateDir, 'state.json');
     this.workers = new Map(); // workerId -> Worker
     this.tasks = new Map();   // taskId -> Task
+    this.settings = {};       // persisted relay settings
     this.ensureDirs();
     this.load();
   }
@@ -91,6 +92,9 @@ export class TaskStore {
       const parsed = JSON.parse(raw);
       let dirty = false;
       if (parsed && typeof parsed === 'object') {
+        if (parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings)) {
+          this.settings = { ...parsed.settings };
+        }
         const workersList = Array.isArray(parsed.workers)
           ? parsed.workers
           : (parsed.workers && typeof parsed.workers === 'object' ? Object.values(parsed.workers) : []);
@@ -159,6 +163,7 @@ export class TaskStore {
     const payload = JSON.stringify({
       version: 1,
       updatedAt: Date.now(),
+      settings: this.settings,
       workers: Array.from(this.workers.values()),
       tasks: Array.from(this.tasks.values()),
     }, null, 2);
@@ -183,6 +188,30 @@ export class TaskStore {
 
   workerCount() {
     return this.workers.size;
+  }
+
+  getPersistedSettings() {
+    return { ...this.settings };
+  }
+
+  updateSettings(nextSettings, { save = true } = {}) {
+    if (nextSettings && typeof nextSettings === 'object' && !Array.isArray(nextSettings)) {
+      this.settings = { ...nextSettings };
+      if (save) this.save();
+    }
+    return this.getPersistedSettings();
+  }
+
+  getActiveWorktree() {
+    let active = null;
+    for (const t of this.tasks.values()) {
+      if (t.status === 'running' && typeof t.worktree === 'string' && t.worktree.trim()) {
+        if (!active || (t.startedAt || t.createdAt) >= (active.startedAt || active.createdAt)) {
+          active = t;
+        }
+      }
+    }
+    return active ? active.worktree.trim() : null;
   }
 
   getTask(taskId, { refreshResult = false } = {}) {

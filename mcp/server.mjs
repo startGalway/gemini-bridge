@@ -15,7 +15,7 @@ const execFileAsync = promisify(execFile);
 const PROTOCOL_VERSION = '2024-11-05';
 const SERVER_INFO = {
   name: 'gemini-bridge-worker',
-  version: '0.3.0',
+  version: '0.4.0',
 };
 
 const RELAY_URL = (
@@ -166,7 +166,7 @@ const TOOLS = [
         },
         promptPrefix: {
           type: 'string',
-          description: 'Optional prefix prepended to the wrapped prompt (e.g. "@webcodex"). Overrides GB_PROMPT_PREFIX when set; pass "" to disable.',
+          description: 'Optional prefix prepended to the wrapped prompt (e.g. "@workspace" or your custom MCP connector mention). Overrides GB_PROMPT_PREFIX when set; pass "" to disable.',
         },
       },
       required: ['prompt'],
@@ -215,7 +215,7 @@ const TOOLS = [
         },
         promptPrefix: {
           type: 'string',
-          description: 'Optional prefix prepended to the follow-up prompt (e.g. "@webcodex"). Overrides GB_PROMPT_PREFIX when set; pass "" to disable.',
+          description: 'Optional prefix prepended to the follow-up prompt (e.g. "@workspace" or your custom MCP connector mention). Overrides GB_PROMPT_PREFIX when set; pass "" to disable.',
         },
       },
       required: ['workerId', 'prompt'],

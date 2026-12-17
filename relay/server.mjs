@@ -8,17 +8,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { MiniWebSocket, acceptKey } from './ws.mjs';
-import { TaskStore, STATE_DIR } from './task-store.mjs';
+import { TaskStore, STATE_DIR, ROOT } from './task-store.mjs';
 
-const VERSION = '0.3.0';
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const UI_HTML_PATH = path.join(__dirname, 'ui.html');
+const REMOTE_MCP_SCRIPT = path.join(ROOT, 'remote-mcp', 'server.mjs');
+const REMOTE_TOKEN_FILE = path.join(STATE_DIR, 'remote-mcp.json');
+
+const VERSION = '0.4.0';
 const HOST = process.env.GB_HOST || '127.0.0.1';
 const PORT = Number(process.env.GB_PORT || 8765);
 const TOKEN = process.env.GB_TOKEN || '';
-const MIN_INTERVAL_MS = Math.max(0, Number(process.env.GB_MIN_INTERVAL_MS ?? 15000));
-const JITTER_MS = Math.max(0, Number(process.env.GB_JITTER_MS ?? 15000));
-const DAILY_LIMIT = Math.max(0, Number(process.env.GB_DAILY_LIMIT ?? 100));
-const DEFAULT_PROMPT_PREFIX = String(process.env.GB_PROMPT_PREFIX || '').trim();
 const MAX_ATTACHMENTS = Math.max(1, Number(process.env.GB_MAX_ATTACHMENTS || 10));
 const MAX_FILE_BYTES = Math.max(1, Number(process.env.GB_MAX_FILE_MB || 20)) * 1024 * 1024;
 const SUPPORTED_PROVIDERS = ['gemini', 'chatgpt'];
@@ -114,6 +117,377 @@ const HEARTBEAT_MS = 15000;
 
 const taskStore = new TaskStore({ stateDir: STATE_DIR });
 
+function parseEnvNumber(name) {
+  const raw = process.env[name];
+  if (raw === undefined || String(raw).trim() === '') return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function initSettings() {
+  const persisted = taskStore.getPersistedSettings();
+  const envMin = parseEnvNumber('GB_MIN_INTERVAL_MS');
+  const envJitter = parseEnvNumber('GB_JITTER_MS');
+  const envDaily = parseEnvNumber('GB_DAILY_LIMIT');
+  const envRemotePort = parseEnvNumber('GB_REMOTE_PORT');
+  const envPrefix = process.env.GB_PROMPT_PREFIX !== undefined
+    ? String(process.env.GB_PROMPT_PREFIX).trim()
+    : undefined;
+  const envWorkspace = (process.env.GB_WORKSPACE_DIR !== undefined && String(process.env.GB_WORKSPACE_DIR).trim() !== '')
+    ? path.resolve(String(process.env.GB_WORKSPACE_DIR).trim())
+    : undefined;
+
+  const pMin = Number(persisted.minIntervalMs);
+  const pJitter = Number(persisted.jitterMs);
+  const pDaily = Number(persisted.dailyLimit);
+  const pPort = Number(persisted.remoteMcpPort);
+
+  return {
+    defaultPromptPrefix: envPrefix !== undefined
+      ? envPrefix
+      : (typeof persisted.defaultPromptPrefix === 'string' ? persisted.defaultPromptPrefix.trim() : ''),
+    minIntervalMs: envMin !== undefined
+      ? Math.max(0, Math.round(envMin))
+      : (persisted.minIntervalMs !== undefined && Number.isFinite(pMin) && pMin >= 0 ? Math.round(pMin) : 15000),
+    jitterMs: envJitter !== undefined
+      ? Math.max(0, Math.round(envJitter))
+      : (persisted.jitterMs !== undefined && Number.isFinite(pJitter) && pJitter >= 0 ? Math.round(pJitter) : 15000),
+    dailyLimit: envDaily !== undefined
+      ? Math.max(0, Math.round(envDaily))
+      : (persisted.dailyLimit !== undefined && Number.isFinite(pDaily) && pDaily >= 0 ? Math.round(pDaily) : 100),
+    workspaceDir: envWorkspace !== undefined
+      ? envWorkspace
+      : (typeof persisted.workspaceDir === 'string' && persisted.workspaceDir.trim()
+        ? path.resolve(persisted.workspaceDir.trim())
+        : process.cwd()),
+    remoteMcpPort: (envRemotePort !== undefined && Number.isInteger(envRemotePort) && envRemotePort >= 1 && envRemotePort <= 65535)
+      ? envRemotePort
+      : (Number.isInteger(pPort) && pPort >= 1 && pPort <= 65535 ? pPort : 8766),
+  };
+}
+
+const settings = initSettings();
+
+function applyConfigPatch(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, error: { code: 'INVALID_CONFIG', message: '请求体必须是 JSON 对象' } };
+  }
+  const next = { ...settings };
+
+  if ('defaultPromptPrefix' in body) {
+    if (body.defaultPromptPrefix !== null && typeof body.defaultPromptPrefix !== 'string') {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'defaultPromptPrefix 必须是字符串' } };
+    }
+    const s = body.defaultPromptPrefix == null ? '' : body.defaultPromptPrefix.trim();
+    if (s.length > 2000) {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'defaultPromptPrefix 长度不能超过 2000 字符' } };
+    }
+    next.defaultPromptPrefix = s;
+  }
+
+  if ('minIntervalMs' in body) {
+    const n = Number(body.minIntervalMs);
+    if (typeof body.minIntervalMs === 'boolean' || body.minIntervalMs === null || body.minIntervalMs === '' || !Number.isFinite(n) || n < 0 || n > 3600000) {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'minIntervalMs 必须是 0..3600000 的数字' } };
+    }
+    next.minIntervalMs = Math.round(n);
+  }
+
+  if ('jitterMs' in body) {
+    const n = Number(body.jitterMs);
+    if (typeof body.jitterMs === 'boolean' || body.jitterMs === null || body.jitterMs === '' || !Number.isFinite(n) || n < 0 || n > 3600000) {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'jitterMs 必须是 0..3600000 的数字' } };
+    }
+    next.jitterMs = Math.round(n);
+  }
+
+  if ('dailyLimit' in body) {
+    const n = Number(body.dailyLimit);
+    if (typeof body.dailyLimit === 'boolean' || body.dailyLimit === null || body.dailyLimit === '' || !Number.isFinite(n) || n < 0 || n > 100000) {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'dailyLimit 必须是 0..100000 的数字（0 表示不限）' } };
+    }
+    next.dailyLimit = Math.round(n);
+  }
+
+  if ('workspaceDir' in body) {
+    if (body.workspaceDir !== null && typeof body.workspaceDir !== 'string') {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'workspaceDir 必须是字符串' } };
+    }
+    const raw = body.workspaceDir == null ? '' : body.workspaceDir.trim();
+    if (raw.length > 2000) {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'workspaceDir 路径过长' } };
+    }
+    next.workspaceDir = raw ? path.resolve(raw) : process.cwd();
+  }
+
+  if ('remoteMcpPort' in body) {
+    const n = Number(body.remoteMcpPort);
+    if (typeof body.remoteMcpPort === 'boolean' || body.remoteMcpPort === null || body.remoteMcpPort === '' || !Number.isInteger(n) || n < 1 || n > 65535) {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'remoteMcpPort 必须是 1..65535 的整数' } };
+    }
+    next.remoteMcpPort = n;
+  }
+
+  Object.assign(settings, next);
+  taskStore.updateSettings(settings);
+
+  if (state.ext && !state.ext.closed) {
+    try {
+      state.ext.sendText(JSON.stringify({
+        type: 'welcome',
+        version: VERSION,
+        heartbeatMs: HEARTBEAT_MS,
+        pacing: {
+          minIntervalMs: settings.minIntervalMs,
+          jitterMs: settings.jitterMs,
+          dailyLimit: settings.dailyLimit,
+        },
+      }));
+    } catch (_) { /* ignore */ }
+  }
+
+  return { ok: true, data: { ...settings } };
+}
+
+// ---------------------------------------------------------------------------
+// Built-in Workspace MCP child process manager
+// ---------------------------------------------------------------------------
+function loadOrCreateRemoteToken() {
+  if (process.env.GB_REMOTE_TOKEN && String(process.env.GB_REMOTE_TOKEN).trim()) {
+    return String(process.env.GB_REMOTE_TOKEN).trim();
+  }
+  try {
+    if (fs.existsSync(REMOTE_TOKEN_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(REMOTE_TOKEN_FILE, 'utf8'));
+      if (parsed && typeof parsed.token === 'string' && parsed.token.trim()) {
+        return parsed.token.trim();
+      }
+    }
+  } catch (_) { /* regenerate below */ }
+
+  const token = crypto.randomBytes(12).toString('hex');
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    const payload = JSON.stringify({ token, createdAt: Date.now() }, null, 2);
+    const tmp = REMOTE_TOKEN_FILE + '.tmp';
+    try {
+      fs.writeFileSync(tmp, payload, 'utf8');
+      fs.renameSync(tmp, REMOTE_TOKEN_FILE);
+    } catch (_) {
+      fs.writeFileSync(REMOTE_TOKEN_FILE, payload, 'utf8');
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (__) { /* ignore */ }
+    }
+  } catch (e) {
+    log('failed to write remote-mcp.json', e && e.message);
+  }
+  return token;
+}
+
+const remoteMcp = {
+  proc: null,
+  port: null,
+  startedAt: null,
+  lastExitCode: null,
+  lastError: null,
+  startPromise: null,
+};
+
+function isRemoteMcpRunning() {
+  return !!(remoteMcp.proc && remoteMcp.proc.exitCode === null && remoteMcp.proc.signalCode === null && !remoteMcp.proc.killed);
+}
+
+function getRemoteMcpStatus() {
+  const running = isRemoteMcpRunning();
+  const host = '127.0.0.1';
+  const port = running && remoteMcp.port ? remoteMcp.port : settings.remoteMcpPort;
+  const token = loadOrCreateRemoteToken();
+  const workspaceDir = settings.workspaceDir || process.cwd();
+  const activeWorktree = taskStore.getActiveWorktree();
+  return {
+    running,
+    pid: running && remoteMcp.proc ? remoteMcp.proc.pid : null,
+    port,
+    host,
+    endpointUrl: `http://${host}:${port}/mcp`,
+    secretPathUrl: `http://${host}:${port}/s/${token}/mcp`,
+    token,
+    workspaceDir,
+    activeWorktree,
+    cloudflaredCmd: `cloudflared tunnel --url http://${host}:${port}`,
+  };
+}
+
+async function probeRemoteMcpHealth(port) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 500);
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/health`, { signal: ctrl.signal });
+    return res.status === 200;
+  } catch (_) {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function stopRemoteMcp() {
+  const proc = remoteMcp.proc;
+  if (!proc) {
+    remoteMcp.port = null;
+    remoteMcp.startedAt = null;
+    return;
+  }
+  remoteMcp.proc = null;
+  remoteMcp.port = null;
+  remoteMcp.startedAt = null;
+  if (proc.exitCode !== null || proc.signalCode !== null) return;
+  await new Promise((resolve) => {
+    let settled = false;
+    let t1 = null;
+    let t2 = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (t1) clearTimeout(t1);
+      if (t2) clearTimeout(t2);
+      resolve();
+    };
+    proc.once('exit', finish);
+    proc.once('close', finish);
+    try {
+      proc.kill('SIGTERM');
+    } catch (_) {
+      finish();
+      return;
+    }
+    t1 = setTimeout(() => {
+      if (!settled) {
+        try { proc.kill('SIGKILL'); } catch (_) { /* ignore */ }
+      }
+    }, 1500);
+    t2 = setTimeout(finish, 2500);
+  });
+}
+
+function killRemoteMcpSync() {
+  const proc = remoteMcp.proc;
+  remoteMcp.proc = null;
+  remoteMcp.port = null;
+  remoteMcp.startedAt = null;
+  if (proc && proc.exitCode === null && proc.signalCode === null && !proc.killed) {
+    try { proc.kill(); } catch (_) { /* ignore */ }
+  }
+}
+
+async function startRemoteMcp() {
+  if (isRemoteMcpRunning()) {
+    return { status: 200, body: { ok: true, data: getRemoteMcpStatus() } };
+  }
+  if (remoteMcp.startPromise) {
+    return remoteMcp.startPromise;
+  }
+
+  remoteMcp.startPromise = (async () => {
+    if (!fs.existsSync(REMOTE_MCP_SCRIPT)) {
+      return {
+        status: 500,
+        body: { ok: false, error: { code: 'REMOTE_MCP_MISSING', message: '未找到 Workspace MCP 脚本: ' + REMOTE_MCP_SCRIPT } },
+      };
+    }
+
+    loadOrCreateRemoteToken();
+    const port = settings.remoteMcpPort;
+    const workspaceDir = settings.workspaceDir || process.cwd();
+    const childEnv = {
+      ...process.env,
+      GB_REMOTE_HOST: '127.0.0.1',
+      GB_REMOTE_PORT: String(port),
+      GB_STATE_DIR: STATE_DIR,
+      GB_WORKSPACE_DIR: workspaceDir,
+    };
+
+    remoteMcp.lastExitCode = null;
+    remoteMcp.lastError = null;
+
+    let child;
+    try {
+      child = spawn(process.execPath, [REMOTE_MCP_SCRIPT], {
+        env: childEnv,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+    } catch (e) {
+      remoteMcp.lastError = String((e && e.message) || e);
+      return {
+        status: 500,
+        body: { ok: false, error: { code: 'REMOTE_MCP_START_FAILED', message: '启动 Workspace MCP 失败: ' + remoteMcp.lastError } },
+      };
+    }
+
+    remoteMcp.proc = child;
+    remoteMcp.port = port;
+    remoteMcp.startedAt = Date.now();
+
+    child.on('error', (err) => {
+      remoteMcp.lastError = String((err && err.message) || err);
+      if (remoteMcp.proc === child) {
+        remoteMcp.proc = null;
+        remoteMcp.port = null;
+        remoteMcp.startedAt = null;
+      }
+      log('remote-mcp error:', remoteMcp.lastError);
+    });
+    child.on('exit', (code, signal) => {
+      remoteMcp.lastExitCode = code;
+      if (remoteMcp.proc === child) {
+        remoteMcp.proc = null;
+        remoteMcp.port = null;
+        remoteMcp.startedAt = null;
+      }
+      log(`remote-mcp exited (code=${code}, signal=${signal})`);
+    });
+
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline) {
+      if (remoteMcp.proc !== child || !isRemoteMcpRunning()) {
+        return {
+          status: 500,
+          body: {
+            ok: false,
+            error: {
+              code: 'REMOTE_MCP_START_FAILED',
+              message: `Workspace MCP 进程提前退出 (code=${remoteMcp.lastExitCode ?? 'unknown'}${remoteMcp.lastError ? ', ' + remoteMcp.lastError : ''})`,
+            },
+          },
+        };
+      }
+      if (await probeRemoteMcpHealth(port)) {
+        log(`remote-mcp started on 127.0.0.1:${port} (pid=${child.pid})`);
+        return { status: 200, body: { ok: true, data: getRemoteMcpStatus() } };
+      }
+      await sleep(100);
+    }
+
+    await stopRemoteMcp();
+    return {
+      status: 500,
+      body: {
+        ok: false,
+        error: {
+          code: 'REMOTE_MCP_START_TIMEOUT',
+          message: `等待 Workspace MCP 健康检查超时 (http://127.0.0.1:${port}/health)`,
+        },
+      },
+    };
+  })();
+
+  try {
+    return await remoteMcp.startPromise;
+  } finally {
+    remoteMcp.startPromise = null;
+  }
+}
+
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -147,7 +521,7 @@ function refreshDailyCounter() {
 
 function dailyQuotaExceeded() {
   refreshDailyCounter();
-  return DAILY_LIMIT > 0 && state.dailyAsks >= DAILY_LIMIT;
+  return settings.dailyLimit > 0 && state.dailyAsks >= settings.dailyLimit;
 }
 
 // ---------------------------------------------------------------------------
@@ -218,7 +592,7 @@ function attachExtension(ws, req) {
       type: 'welcome',
       version: VERSION,
       heartbeatMs: HEARTBEAT_MS,
-      pacing: { minIntervalMs: MIN_INTERVAL_MS, jitterMs: JITTER_MS, dailyLimit: DAILY_LIMIT },
+      pacing: { minIntervalMs: settings.minIntervalMs, jitterMs: settings.jitterMs, dailyLimit: settings.dailyLimit },
     }));
   } catch (_) { /* ignore */ }
 }
@@ -261,15 +635,15 @@ async function pump() {
           ok: false,
           error: {
             code: 'DAILY_LIMIT_EXCEEDED',
-            message: `已达到今日调用上限（${state.dailyAsks}/${DAILY_LIMIT}），请明日再试或调整 GB_DAILY_LIMIT`,
+            message: `已达到今日调用上限（${state.dailyAsks}/${settings.dailyLimit}），请明日再试或调整 GB_DAILY_LIMIT`,
           },
         });
         continue;
       }
 
-      // Human-like gap between successive asks (configurable via env).
-      if (job.cmd === 'ask' && state.lastAskFinishedAt && (MIN_INTERVAL_MS > 0 || JITTER_MS > 0)) {
-        const gap = MIN_INTERVAL_MS + (JITTER_MS > 0 ? Math.floor(Math.random() * (JITTER_MS + 1)) : 0);
+      // Human-like gap between successive asks (configurable via env / POST /config).
+      if (job.cmd === 'ask' && state.lastAskFinishedAt && (settings.minIntervalMs > 0 || settings.jitterMs > 0)) {
+        const gap = settings.minIntervalMs + (settings.jitterMs > 0 ? Math.floor(Math.random() * (settings.jitterMs + 1)) : 0);
         const wait = state.lastAskFinishedAt + gap - Date.now();
         if (wait > 0) {
           await sleep(wait);
@@ -287,7 +661,7 @@ async function pump() {
       if (job.cmd === 'ask') state.lastAskStartedAt = Date.now();
 
       const result = await new Promise((resolve) => {
-        const timeoutBudget = job.timeoutMs + 10000 + (job.cmd === 'ask' ? MIN_INTERVAL_MS + JITTER_MS : 0);
+        const timeoutBudget = job.timeoutMs + 10000 + (job.cmd === 'ask' ? settings.minIntervalMs + settings.jitterMs : 0);
         const timer = setTimeout(() => {
           if (state.current && state.current.id === job.id) {
             const cur = state.current;
@@ -343,7 +717,7 @@ function submitAsyncTask(body, { forcedWorker = null, forceFollowup = false } = 
         ok: false,
         error: {
           code: 'DAILY_LIMIT_EXCEEDED',
-          message: `已达到今日调用上限（${state.dailyAsks}/${DAILY_LIMIT}），请明日再试或调整 GB_DAILY_LIMIT`,
+          message: `已达到今日调用上限（${state.dailyAsks}/${settings.dailyLimit}），请明日再试或调整 GB_DAILY_LIMIT`,
         },
       },
     };
@@ -391,7 +765,7 @@ function submitAsyncTask(body, { forcedWorker = null, forceFollowup = false } = 
 
   const promptPrefix = body.promptPrefix !== undefined
     ? String(body.promptPrefix || '').trim()
-    : DEFAULT_PROMPT_PREFIX;
+    : settings.defaultPromptPrefix;
 
   const { task } = taskStore.createTask({
     prompt,
@@ -515,10 +889,28 @@ function tokenAllowed(req) {
 const server = http.createServer(async (req, res) => {
   try {
     if (!hostAllowed(req)) { sendJson(res, 403, { ok: false, error: { code: 'FORBIDDEN_HOST', message: '仅接受本机回环地址访问' } }); return; }
-    if (!tokenAllowed(req)) { sendJson(res, 401, { ok: false, error: { code: 'UNAUTHORIZED', message: '缺少或错误的访问令牌（GB_TOKEN）' } }); return; }
 
     const url = new URL(req.url, 'http://127.0.0.1');
     const pathname = url.pathname;
+
+    if (req.method === 'GET' && pathname === '/') {
+      let html;
+      try {
+        html = fs.readFileSync(UI_HTML_PATH, 'utf8');
+      } catch (_) {
+        html = '<!doctype html><html><head><meta charset="utf-8"><title>Gemini Bridge v' + VERSION + '</title></head><body><h1>Gemini Bridge relay v' + VERSION + '</h1><p>ui.html missing.</p></body></html>';
+      }
+      const buf = Buffer.from(html, 'utf8');
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-length': buf.length,
+        'cache-control': 'no-store',
+      });
+      res.end(buf);
+      return;
+    }
+
+    if (!tokenAllowed(req)) { sendJson(res, 401, { ok: false, error: { code: 'UNAUTHORIZED', message: '缺少或错误的访问令牌（GB_TOKEN）' } }); return; }
 
     if (req.method === 'GET' && pathname === '/status') {
       refreshDailyCounter();
@@ -540,15 +932,51 @@ const server = http.createServer(async (req, res) => {
           asksCompleted: state.asksCompleted,
           dailyDate: state.dailyDate,
           dailyAsks: state.dailyAsks,
-          dailyLimit: DAILY_LIMIT,
-          dailyRemaining: DAILY_LIMIT > 0 ? Math.max(0, DAILY_LIMIT - state.dailyAsks) : null,
-          minIntervalMs: MIN_INTERVAL_MS,
-          jitterMs: JITTER_MS,
-          defaultPromptPrefix: DEFAULT_PROMPT_PREFIX || null,
+          dailyLimit: settings.dailyLimit,
+          dailyRemaining: settings.dailyLimit > 0 ? Math.max(0, settings.dailyLimit - state.dailyAsks) : null,
+          minIntervalMs: settings.minIntervalMs,
+          jitterMs: settings.jitterMs,
+          defaultPromptPrefix: settings.defaultPromptPrefix || null,
+          workspaceDir: settings.workspaceDir || process.cwd(),
+          remoteMcpPort: settings.remoteMcpPort,
+          remoteMcpRunning: isRemoteMcpRunning(),
           supportedProviders: SUPPORTED_PROVIDERS,
           tokenRequired: !!TOKEN,
         },
       });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/config') {
+      sendJson(res, 200, { ok: true, data: { ...settings } });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/config') {
+      let body;
+      try { body = await readJson(req); } catch (e) { sendJson(res, 400, { ok: false, error: { code: 'BAD_REQUEST', message: String(e.message || e) } }); return; }
+      const result = applyConfigPatch(body);
+      if (!result.ok) { sendJson(res, 400, result); return; }
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/remote-mcp/status') {
+      sendJson(res, 200, { ok: true, data: getRemoteMcpStatus() });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/remote-mcp/start') {
+      try { await readJson(req); } catch (_) { /* body optional */ }
+      const resp = await startRemoteMcp();
+      sendJson(res, resp.status, resp.body);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/remote-mcp/stop') {
+      try { await readJson(req); } catch (_) { /* body optional */ }
+      await stopRemoteMcp();
+      sendJson(res, 200, { ok: true, data: getRemoteMcpStatus() });
       return;
     }
 
@@ -563,7 +991,7 @@ const server = http.createServer(async (req, res) => {
           ok: false,
           error: {
             code: 'DAILY_LIMIT_EXCEEDED',
-            message: `已达到今日调用上限（${state.dailyAsks}/${DAILY_LIMIT}），请明日再试或调整 GB_DAILY_LIMIT`,
+            message: `已达到今日调用上限（${state.dailyAsks}/${settings.dailyLimit}），请明日再试或调整 GB_DAILY_LIMIT`,
           },
         });
         return;
@@ -607,12 +1035,12 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && (pathname === '/permission' || pathname === '/click-permission')) {
-      // Explicit click of a permission-prompt button (always / once / deny) in the current Gemini tab.
+      // Explicit click of a permission-prompt button (always / allow / once / deny) in the current Gemini tab.
       // Requires confirm:true; never queued as an "ask" and never subject to ask pacing/quota.
       let body;
       try { body = await readJson(req); } catch (e) { sendJson(res, 400, { ok: false, error: { code: 'BAD_REQUEST', message: String((e && e.message) || e) } }); return; }
       const option = String((body && body.option) || '').toLowerCase();
-      if (!['always', 'once', 'deny'].includes(option)) { sendJson(res, 400, { ok: false, error: { code: 'BAD_OPTION', message: 'option 必须是 always / once / deny' } }); return; }
+      if (!['always', 'allow', 'once', 'deny'].includes(option)) { sendJson(res, 400, { ok: false, error: { code: 'BAD_OPTION', message: 'option 必须是 always / allow / once / deny' } }); return; }
       if (!body || body.confirm !== true) { sendJson(res, 400, { ok: false, error: { code: 'CONFIRM_REQUIRED', message: '需要 {"confirm":true} 才会点击权限按钮（先用 /probe 查看 permissionPrompt）' } }); return; }
       const result = await enqueue('clickPermission', { option, confirm: true }, 30000);
       sendJson(res, 200, result);
@@ -703,12 +1131,6 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (req.method === 'GET' && pathname === '/') {
-      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
-      res.end('Gemini Bridge relay v' + VERSION + '\nEndpoints: GET /status, POST /ask, POST /probe, POST /permission, POST /cleanup, POST /tasks, GET /tasks, GET /tasks/:id, POST /tasks/:id/cancel, GET /workers, POST /workers/:id/followup (HTTP JSON, 127.0.0.1 only)\nExtension WebSocket: ws://127.0.0.1:' + PORT + '/ws\n');
-      return;
-    }
-
     sendJson(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: '未知接口: ' + req.method + ' ' + pathname } });
   } catch (e) {
     log('http handler error', e);
@@ -749,12 +1171,22 @@ server.on('error', (e) => {
 
 server.listen(PORT, HOST, () => {
   console.log('Gemini Bridge relay v' + VERSION);
-  console.log('  HTTP API : http://' + HOST + ':' + PORT + '  (POST /ask, POST /probe, GET /status)');
+  console.log('  Web UI   : http://' + HOST + ':' + PORT + '/');
+  console.log('  HTTP API : http://' + HOST + ':' + PORT + '  (GET /status, GET|POST /config, POST /remote-mcp/start|stop, POST /tasks, POST /ask, POST /probe)');
   console.log('  Extension: ws://' + HOST + ':' + PORT + '/ws');
-  console.log('  Pacing   : ask interval ' + MIN_INTERVAL_MS + 'ms + random 0..' + JITTER_MS + 'ms, daily limit ' + (DAILY_LIMIT > 0 ? DAILY_LIMIT : 'unlimited'));
+  console.log('  Pacing   : ask interval ' + settings.minIntervalMs + 'ms + random 0..' + settings.jitterMs + 'ms, daily limit ' + (settings.dailyLimit > 0 ? settings.dailyLimit : 'unlimited'));
+  console.log('  Workspace: ' + settings.workspaceDir + ' (remote-mcp port ' + settings.remoteMcpPort + ')');
   console.log('  Token    : ' + (TOKEN ? 'required (GB_TOKEN)' : 'not set (loopback only)'));
   console.log('等待浏览器扩展连接…（在 Edge 的 edge://extensions 或 Chrome 的 chrome://extensions 加载 extension 目录后会自动连上）');
 });
 
-process.on('SIGINT', () => { log('shutting down'); server.close(); process.exit(0); });
-process.on('SIGTERM', () => { log('shutting down'); server.close(); process.exit(0); });
+function shutdown() {
+  log('shutting down');
+  killRemoteMcpSync();
+  server.close();
+  process.exit(0);
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+process.on('exit', killRemoteMcpSync);

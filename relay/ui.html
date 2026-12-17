@@ -1,0 +1,1558 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Gemini Bridge v0.4.0 — Local Relay Dashboard</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --bg-elev: #111827;
+      --bg-card: #131c2b;
+      --bg-input: #0c121e;
+      --bg-hover: #1a2538;
+      --border: #233047;
+      --border-strong: #324463;
+      --text: #e6edf7;
+      --text-muted: #93a4bd;
+      --text-dim: #64748b;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --green: #34d399;
+      --green-soft: rgba(52, 211, 153, 0.14);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.14);
+      --red: #f87171;
+      --red-soft: rgba(248, 113, 113, 0.14);
+      --purple: #a78bfa;
+      --purple-soft: rgba(167, 139, 250, 0.15);
+      --radius: 10px;
+      --radius-sm: 6px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .container {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 20px 24px 48px;
+    }
+
+    /* Header */
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding-bottom: 18px;
+      margin-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .logo {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, #0ea5e9, #6366f1);
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 15px;
+      color: #fff;
+      letter-spacing: -0.5px;
+      box-shadow: 0 2px 10px rgba(14, 165, 233, 0.25);
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 650;
+      letter-spacing: -0.2px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .version-tag {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+    }
+
+    .subtitle {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 1px;
+    }
+
+    .header-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    /* Pills & Badges */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-muted);
+    }
+
+    .pill.online {
+      background: var(--green-soft);
+      color: var(--green);
+      border-color: rgba(52, 211, 153, 0.32);
+    }
+
+    .pill.offline {
+      background: var(--red-soft);
+      color: var(--red);
+      border-color: rgba(248, 113, 113, 0.32);
+    }
+
+    .pill.warn {
+      background: var(--amber-soft);
+      color: var(--amber);
+      border-color: rgba(251, 191, 36, 0.32);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+      display: inline-block;
+    }
+
+    .pill.online .dot {
+      box-shadow: 0 0 8px var(--green);
+    }
+
+    .toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      color: var(--text-muted);
+      cursor: pointer;
+      padding: 5px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      user-select: none;
+    }
+
+    .toggle-label input {
+      accent-color: var(--accent);
+      cursor: pointer;
+      margin: 0;
+    }
+
+    /* Auth Bar */
+    .auth-bar {
+      display: none;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 12px 16px;
+      margin-bottom: 18px;
+      border-radius: var(--radius);
+      background: rgba(251, 191, 36, 0.08);
+      border: 1px solid rgba(251, 191, 36, 0.32);
+    }
+
+    .auth-bar.visible { display: flex; }
+    .auth-bar .auth-label {
+      font-size: 13px;
+      color: var(--amber);
+      font-weight: 600;
+    }
+
+    .auth-bar input {
+      flex: 1;
+      min-width: 220px;
+      max-width: 360px;
+    }
+
+    /* Buttons */
+    button, .btn {
+      font-family: var(--sans);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 7px 13px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+      color: var(--text);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+    }
+
+    button:hover:not(:disabled) {
+      background: var(--bg-hover);
+      border-color: #465e85;
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: #0284c7;
+      border-color: #0ea5e9;
+      color: #fff;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: #0369a1;
+      border-color: #38bdf8;
+    }
+
+    .btn-success {
+      background: rgba(16, 185, 129, 0.18);
+      border-color: rgba(52, 211, 153, 0.45);
+      color: var(--green);
+    }
+    .btn-success:hover:not(:disabled) {
+      background: rgba(16, 185, 129, 0.28);
+      border-color: var(--green);
+    }
+
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.16);
+      border-color: rgba(248, 113, 113, 0.42);
+      color: var(--red);
+    }
+    .btn-danger:hover:not(:disabled) {
+      background: rgba(239, 68, 68, 0.28);
+      border-color: var(--red);
+    }
+
+    .btn-sm {
+      padding: 4px 9px;
+      font-size: 11.5px;
+    }
+
+    /* Status Cards */
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+
+    @media (max-width: 980px) {
+      .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 560px) {
+      .cards { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 15px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .card-label {
+      font-size: 11.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--text-muted);
+    }
+
+    .card-value {
+      font-size: 20px;
+      font-weight: 700;
+      color: var(--text);
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .card-meta {
+      font-size: 12px;
+      color: var(--text-muted);
+      font-family: var(--mono);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 7px;
+      border-radius: 999px;
+      background: #0a101b;
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #0ea5e9, #34d399);
+      width: 0%;
+      transition: width 0.25s ease;
+    }
+
+    .progress-fill.warn { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
+    .progress-fill.danger { background: linear-gradient(90deg, #ef4444, #f87171); }
+
+    /* Two-column main grid */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+
+    @media (max-width: 960px) {
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      margin-bottom: 18px;
+    }
+
+    .grid-2 .panel {
+      margin-bottom: 0;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+
+    .panel-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 650;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .panel-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin: 2px 0 0;
+    }
+
+    /* Forms */
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .form-grid .full {
+      grid-column: 1 / -1;
+    }
+
+    @media (max-width: 600px) {
+      .form-grid { grid-template-columns: 1fr; }
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .field label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .field-hint {
+      font-weight: 400;
+      font-size: 11px;
+      color: var(--text-dim);
+    }
+
+    input[type="text"],
+    input[type="number"],
+    input[type="password"],
+    select,
+    textarea {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+
+    input.mono, textarea.mono {
+      font-family: var(--mono);
+      font-size: 12.5px;
+    }
+
+    input:focus, select:focus, textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.16);
+    }
+
+    textarea {
+      resize: vertical;
+      min-height: 76px;
+    }
+
+    .form-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 14px;
+      flex-wrap: wrap;
+    }
+
+    .inline-msg {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .inline-msg.ok { color: var(--green); }
+    .inline-msg.err { color: var(--red); }
+
+    /* Workspace MCP copy rows */
+    .kv-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .kv-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .kv-label {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .copy-box {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+    }
+
+    .copy-box code {
+      flex: 1;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: #cbd5e1;
+      overflow-x: auto;
+      white-space: nowrap;
+      scrollbar-width: thin;
+    }
+
+    .lock-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 9px 11px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      font-size: 12px;
+    }
+
+    .lock-banner.locked {
+      background: rgba(167, 139, 250, 0.1);
+      border-color: rgba(167, 139, 250, 0.35);
+    }
+
+    .lock-banner code {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--text);
+      word-break: break-all;
+    }
+
+    /* Probe & Quick Submit */
+    .probe-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .code-pre {
+      margin: 10px 0 0;
+      padding: 12px;
+      border-radius: var(--radius-sm);
+      background: #080c14;
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 12px;
+      color: #cbd5e1;
+      overflow: auto;
+      max-height: 260px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg-input);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+
+    th, td {
+      padding: 9px 11px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+
+    th {
+      font-size: 11px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: 0.45px;
+      color: var(--text-muted);
+      background: rgba(255, 255, 255, 0.02);
+      white-space: nowrap;
+    }
+
+    tr:last-child td { border-bottom: none; }
+    tbody tr:hover { background: rgba(56, 189, 248, 0.04); }
+
+    .empty-row {
+      text-align: center;
+      color: var(--text-dim);
+      padding: 20px;
+    }
+
+    .mono-cell {
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 650;
+      font-family: var(--mono);
+      text-transform: lowercase;
+      white-space: nowrap;
+    }
+
+    .badge-done { background: var(--green-soft); color: var(--green); }
+    .badge-running { background: var(--accent-soft); color: var(--accent); }
+    .badge-queued { background: var(--amber-soft); color: var(--amber); }
+    .badge-failed, .badge-blocked { background: var(--red-soft); color: var(--red); }
+    .badge-cancelled { background: rgba(148, 163, 184, 0.16); color: var(--text-muted); }
+    .badge-gemini { background: rgba(56, 189, 248, 0.14); color: #7dd3fc; }
+    .badge-chatgpt { background: rgba(52, 211, 153, 0.14); color: #6ee7b7; }
+
+    .detail-row td {
+      background: #090e18;
+      padding: 12px 14px;
+    }
+
+    .detail-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 10px;
+    }
+
+    .detail-block-title {
+      font-size: 11px;
+      font-weight: 650;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+
+    .truncate {
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      display: inline-block;
+      vertical-align: bottom;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      padding: 10px 15px;
+      border-radius: var(--radius-sm);
+      background: #1e293b;
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 500;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity 0.2s, transform 0.2s;
+      z-index: 999;
+      max-width: 380px;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .toast.ok { border-color: rgba(52, 211, 153, 0.5); color: var(--green); }
+    .toast.err { border-color: rgba(248, 113, 113, 0.5); color: var(--red); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="logo">GB</div>
+        <div>
+          <h1>
+            Gemini Bridge
+            <span class="version-tag" id="versionTag">v0.4.0</span>
+          </h1>
+          <div class="subtitle">Local Relay &amp; Built-in Workspace MCP Control Center (127.0.0.1)</div>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <span class="pill offline" id="extPill">
+          <span class="dot"></span>
+          <span id="extPillText">Extension Offline</span>
+        </span>
+        <label class="toggle-label" title="Auto-refresh every 3 seconds">
+          <input type="checkbox" id="autoRefreshToggle" checked />
+          <span>Auto-refresh (3s)</span>
+        </label>
+        <button type="button" id="refreshBtn">Refresh</button>
+        <button type="button" id="tokenToggleBtn" title="Configure GB_TOKEN header">Auth Token</button>
+      </div>
+    </header>
+
+    <div class="auth-bar" id="authBar">
+      <span class="auth-label" id="authBarMsg">Relay Auth Token (GB_TOKEN):</span>
+      <input type="password" id="tokenInput" class="mono" placeholder="Enter GB_TOKEN (stored in sessionStorage)" autocomplete="off" />
+      <button type="button" class="btn-primary btn-sm" id="saveTokenBtn">Save Token</button>
+      <button type="button" class="btn-sm" id="clearTokenBtn">Clear</button>
+    </div>
+
+    <!-- Status Cards -->
+    <section class="cards">
+      <div class="card">
+        <div class="card-label">Extension Status</div>
+        <div class="card-value" id="cardExtStatus">Offline</div>
+        <div class="card-meta" id="cardExtMeta">Waiting for Chrome/Edge extension...</div>
+      </div>
+
+      <div class="card">
+        <div class="card-label">Daily Quota</div>
+        <div class="card-value">
+          <span id="cardQuotaVal">0 / 100</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="cardQuotaBar"></div>
+        </div>
+        <div class="card-meta" id="cardQuotaMeta">Remaining: 100</div>
+      </div>
+
+      <div class="card">
+        <div class="card-label">Queue &amp; Active Task</div>
+        <div class="card-value" id="cardQueueVal">0 queued</div>
+        <div class="card-meta" id="cardQueueMeta">Active: idle · Completed: 0</div>
+      </div>
+
+      <div class="card">
+        <div class="card-label">Supported Providers</div>
+        <div class="card-value" id="cardProviders" style="gap: 6px;">
+          <span class="badge badge-gemini">gemini</span>
+          <span class="badge badge-chatgpt">chatgpt</span>
+        </div>
+        <div class="card-meta" id="cardWorkersMeta">Workers: 0 · Prefix: (none)</div>
+      </div>
+    </section>
+
+    <!-- Config + Built-in Workspace MCP -->
+    <div class="grid-2">
+      <!-- Relay & Prefix Config -->
+      <section class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Relay &amp; Prefix Config</h2>
+            <p class="panel-desc">Hot-updated and persisted in <code>state.json</code> without restarting relay.</p>
+          </div>
+          <button type="button" class="btn-sm" id="reloadConfigBtn">Reload</button>
+        </div>
+
+        <form id="configForm">
+          <div class="form-grid">
+            <div class="field full">
+              <label for="cfgPrefix">
+                Default Prompt Prefix
+                <span class="field-hint">Custom MCP connector mention, e.g. @my-workspace (or empty)</span>
+              </label>
+              <input type="text" id="cfgPrefix" class="mono" placeholder="@workspace" />
+            </div>
+
+            <div class="field">
+              <label for="cfgMinInterval">
+                Min Interval (ms)
+                <span class="field-hint">Cooldown</span>
+              </label>
+              <input type="number" id="cfgMinInterval" min="0" max="3600000" step="100" />
+            </div>
+
+            <div class="field">
+              <label for="cfgJitter">
+                Random Jitter (ms)
+                <span class="field-hint">0..jitter</span>
+              </label>
+              <input type="number" id="cfgJitter" min="0" max="3600000" step="100" />
+            </div>
+
+            <div class="field">
+              <label for="cfgDailyLimit">
+                Daily Limit
+                <span class="field-hint">0 = unlimited</span>
+              </label>
+              <input type="number" id="cfgDailyLimit" min="0" max="100000" step="1" />
+            </div>
+
+            <div class="field">
+              <label for="cfgRemotePort">
+                Workspace MCP Port
+                <span class="field-hint">1..65535</span>
+              </label>
+              <input type="number" id="cfgRemotePort" min="1" max="65535" step="1" />
+            </div>
+
+            <div class="field full">
+              <label for="cfgWorkspaceDir">
+                Workspace Directory
+                <span class="field-hint">Default root for built-in Workspace MCP</span>
+              </label>
+              <input type="text" id="cfgWorkspaceDir" class="mono" placeholder="D:\path\to\workspace" />
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <span class="inline-msg" id="configMsg"></span>
+            <button type="submit" class="btn-primary" id="saveConfigBtn">Save Config</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Built-in Workspace MCP -->
+      <section class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">
+              Built-in Workspace MCP
+              <span class="pill offline" id="mcpStatusPill" style="padding: 2px 9px; font-size: 11px;">
+                <span class="dot"></span>
+                <span id="mcpStatusText">Stopped</span>
+              </span>
+            </h2>
+            <p class="panel-desc">Streamable HTTP MCP server for Gemini &amp; ChatGPT Custom Connectors.</p>
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <button type="button" class="btn-success" id="mcpStartBtn">Start</button>
+            <button type="button" class="btn-danger" id="mcpStopBtn" disabled>Stop</button>
+          </div>
+        </div>
+
+        <div class="kv-list">
+          <div class="kv-row">
+            <div class="kv-label">
+              <span>Secret Path URL (Recommended for Web Connectors)</span>
+              <span class="field-hint">No custom header needed</span>
+            </div>
+            <div class="copy-box">
+              <code id="mcpSecretUrl">-</code>
+              <button type="button" class="btn-sm" data-copy-target="mcpSecretUrl">Copy</button>
+            </div>
+          </div>
+
+          <div class="kv-row">
+            <div class="kv-label">
+              <span>Bearer Endpoint URL</span>
+              <span class="field-hint">Authorization: Bearer &lt;token&gt;</span>
+            </div>
+            <div class="copy-box">
+              <code id="mcpEndpointUrl">-</code>
+              <button type="button" class="btn-sm" data-copy-target="mcpEndpointUrl">Copy</button>
+            </div>
+          </div>
+
+          <div class="kv-row">
+            <div class="kv-label">
+              <span>Cloudflared HTTPS Tunnel Command</span>
+              <span class="field-hint">Expose loopback over HTTPS</span>
+            </div>
+            <div class="copy-box">
+              <code id="mcpCloudflaredCmd">-</code>
+              <button type="button" class="btn-sm" data-copy-target="mcpCloudflaredCmd">Copy</button>
+            </div>
+          </div>
+
+          <div class="kv-row">
+            <div class="kv-label"><span>Sandbox Lock</span></div>
+            <div class="lock-banner" id="mcpLockBanner">
+              <div>
+                <div style="color: var(--text-muted); font-size: 11px;" id="mcpLockLabel">Default Workspace Root</div>
+                <code id="mcpLockPath">-</code>
+              </div>
+              <span class="badge badge-queued" id="mcpLockBadge" style="display: none;">worktree locked</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Quick Probe & Async Task Submit -->
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Quick Probe &amp; Async Task Submit</h2>
+          <p class="panel-desc">Verify browser tab readiness or enqueue an async worker task directly.</p>
+        </div>
+      </div>
+
+      <div class="probe-bar">
+        <button type="button" id="probeGeminiBtn">Probe Gemini</button>
+        <button type="button" id="probeChatgptBtn">Probe ChatGPT</button>
+        <span class="inline-msg" id="probeMsg"></span>
+        <button type="button" class="btn-sm" id="clearProbeBtn" style="display: none; margin-left: auto;">Hide Output</button>
+      </div>
+      <pre class="code-pre" id="probeOutput" style="display: none; margin-bottom: 16px;"></pre>
+
+      <form id="submitForm">
+        <div class="form-grid">
+          <div class="field">
+            <label for="taskProvider">Provider</label>
+            <select id="taskProvider">
+              <option value="gemini">gemini</option>
+              <option value="chatgpt">chatgpt</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="taskPrefix">
+              Prompt Prefix
+              <span class="field-hint">Optional override</span>
+            </label>
+            <input type="text" id="taskPrefix" class="mono" placeholder="(inherit default prefix)" />
+          </div>
+
+          <div class="field full">
+            <label for="taskWorktree">
+              Worktree Path
+              <span class="field-hint">Optional isolated git worktree</span>
+            </label>
+            <input type="text" id="taskWorktree" class="mono" placeholder="e.g. D:\repo-worktrees\feat-x" />
+          </div>
+
+          <div class="field full">
+            <label for="taskPrompt">Prompt</label>
+            <textarea id="taskPrompt" placeholder="Describe the task to delegate to the web worker..."></textarea>
+          </div>
+        </div>
+
+        <div class="form-actions">
+          <span class="inline-msg" id="submitMsg"></span>
+          <button type="submit" class="btn-primary" id="submitTaskBtn">Submit Async Task</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Workers Table -->
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Workers <span class="version-tag" id="workersCountTag">0</span></h2>
+          <p class="panel-desc">Persistent web sessions tracked by workerId.</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Worker ID</th>
+              <th>Provider</th>
+              <th>Session URL</th>
+              <th>Worktree / Branch</th>
+              <th>Last Task</th>
+              <th>Updated</th>
+            </tr>
+          </thead>
+          <tbody id="workersTbody">
+            <tr><td colspan="6" class="empty-row">No workers yet</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Recent Tasks Table -->
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Recent Tasks <span class="version-tag" id="tasksCountTag">0</span></h2>
+          <p class="panel-desc">Click any task row to inspect full text output, structured resultJson, or errors.</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Task ID</th>
+              <th>Status</th>
+              <th>Provider</th>
+              <th>Worker</th>
+              <th>Done Marker</th>
+              <th>Prompt</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="tasksTbody">
+            <tr><td colspan="7" class="empty-row">No tasks yet</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (() => {
+      const TOKEN_KEY = 'gb_bridge_token';
+      const expandedTasks = new Set();
+      let configDirty = false;
+      let configLoadedOnce = false;
+      let autoRefreshTimer = null;
+      let toastTimer = null;
+
+      const $ = (id) => document.getElementById(id);
+
+      function getToken() {
+        try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; }
+      }
+
+      function setToken(val) {
+        try {
+          if (val) sessionStorage.setItem(TOKEN_KEY, val);
+          else sessionStorage.removeItem(TOKEN_KEY);
+        } catch (_) { /* ignore */ }
+      }
+
+      function esc(str) {
+        return String(str == null ? '' : str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function showToast(msg, kind = '') {
+        const el = $('toast');
+        el.textContent = msg;
+        el.className = 'toast show' + (kind ? ' ' + kind : '');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { el.className = 'toast'; }, 2800);
+      }
+
+      function fmtTime(ts) {
+        if (!ts) return '-';
+        try {
+          return new Date(ts).toLocaleTimeString([], { hour12: false });
+        } catch (_) {
+          return '-';
+        }
+      }
+
+      async function api(method, path, body) {
+        const headers = {};
+        if (body !== undefined) headers['content-type'] = 'application/json';
+        const token = getToken();
+        if (token) headers['x-bridge-token'] = token;
+
+        const res = await fetch(path, {
+          method,
+          headers,
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        });
+
+        let json = null;
+        try { json = await res.json(); } catch (_) { json = null; }
+
+        if (res.status === 401) {
+          $('authBar').classList.add('visible');
+          $('authBarMsg').textContent = 'Authorization required (401) — enter GB_TOKEN:';
+        }
+        return { status: res.status, ok: res.ok && json && json.ok !== false, json };
+      }
+
+      function renderStatus(s) {
+        if (!s) return;
+        $('versionTag').textContent = 'v' + (s.version || '0.4.0');
+
+        const connected = !!s.extensionConnected;
+        const extVer = s.extension && s.extension.hello && s.extension.hello.version
+          ? 'v' + s.extension.hello.version
+          : '';
+
+        const pill = $('extPill');
+        pill.className = 'pill ' + (connected ? 'online' : 'offline');
+        $('extPillText').textContent = connected
+          ? ('Extension Online' + (extVer ? ' · ' + extVer : ''))
+          : 'Extension Offline';
+
+        $('cardExtStatus').textContent = connected ? 'Online' : 'Offline';
+        $('cardExtStatus').style.color = connected ? 'var(--green)' : 'var(--red)';
+        $('cardExtMeta').textContent = connected
+          ? ((extVer ? extVer + ' · ' : '') + 'since ' + fmtTime(s.extension && s.extension.connectedAt))
+          : 'Load extension/ in Chrome or Edge';
+
+        const asks = Number(s.dailyAsks || 0);
+        const limit = Number(s.dailyLimit || 0);
+        $('cardQuotaVal').textContent = limit > 0 ? (asks + ' / ' + limit) : (asks + ' / ∞');
+        const bar = $('cardQuotaBar');
+        if (limit > 0) {
+          const pct = Math.min(100, Math.round((asks / limit) * 100));
+          bar.style.width = pct + '%';
+          bar.className = 'progress-fill' + (pct >= 95 ? ' danger' : pct >= 75 ? ' warn' : '');
+          $('cardQuotaMeta').textContent = 'Remaining: ' + (s.dailyRemaining ?? Math.max(0, limit - asks)) + ' · ' + (s.dailyDate || '');
+        } else {
+          bar.style.width = '0%';
+          bar.className = 'progress-fill';
+          $('cardQuotaMeta').textContent = 'Unlimited daily quota · ' + (s.dailyDate || '');
+        }
+
+        const qLen = Number(s.queueLength || 0);
+        $('cardQueueVal').textContent = qLen + ' queued';
+        const activeLabel = s.activeTaskId
+          ? ('task ' + s.activeTaskId)
+          : (s.current ? s.current.cmd : 'idle');
+        $('cardQueueMeta').textContent = 'Active: ' + activeLabel + ' · Completed: ' + (s.asksCompleted || 0);
+
+        const providers = Array.isArray(s.supportedProviders) ? s.supportedProviders : ['gemini', 'chatgpt'];
+        $('cardProviders').innerHTML = providers.map((p) =>
+          `<span class="badge badge-${esc(p)}">${esc(p)}</span>`
+        ).join('');
+        $('cardWorkersMeta').textContent = 'Workers: ' + (s.workerCount || 0) + ' · Prefix: ' + (s.defaultPromptPrefix || '(none)');
+        $('taskPrefix').placeholder = s.defaultPromptPrefix ? ('default: ' + s.defaultPromptPrefix) : '(none)';
+
+        if (s.tokenRequired && !getToken()) {
+          $('authBar').classList.add('visible');
+        }
+      }
+
+      function populateConfigForm(cfg, force = false) {
+        if (!cfg) return;
+        if (configDirty && !force) return;
+        $('cfgPrefix').value = cfg.defaultPromptPrefix || '';
+        $('cfgMinInterval').value = cfg.minIntervalMs ?? 15000;
+        $('cfgJitter').value = cfg.jitterMs ?? 15000;
+        $('cfgDailyLimit').value = cfg.dailyLimit ?? 100;
+        $('cfgWorkspaceDir').value = cfg.workspaceDir || '';
+        $('cfgRemotePort').value = cfg.remoteMcpPort ?? 8766;
+        configLoadedOnce = true;
+        if (force) configDirty = false;
+      }
+
+      function renderRemoteMcp(m) {
+        if (!m) return;
+        const running = !!m.running;
+        const pill = $('mcpStatusPill');
+        pill.className = 'pill ' + (running ? 'online' : 'offline');
+        $('mcpStatusText').textContent = running
+          ? ('Running · PID ' + (m.pid || '?'))
+          : 'Stopped';
+
+        $('mcpStartBtn').disabled = running;
+        $('mcpStopBtn').disabled = !running;
+
+        $('mcpSecretUrl').textContent = m.secretPathUrl || '-';
+        $('mcpEndpointUrl').textContent = m.endpointUrl || '-';
+        $('mcpCloudflaredCmd').textContent = m.cloudflaredCmd || '-';
+
+        const lockBanner = $('mcpLockBanner');
+        const lockLabel = $('mcpLockLabel');
+        const lockPath = $('mcpLockPath');
+        const lockBadge = $('mcpLockBadge');
+        if (m.activeWorktree) {
+          lockBanner.className = 'lock-banner locked';
+          lockLabel.textContent = 'Active Running Task Worktree (Sandbox Locked)';
+          lockPath.textContent = m.activeWorktree;
+          lockBadge.style.display = 'inline-flex';
+        } else {
+          lockBanner.className = 'lock-banner';
+          lockLabel.textContent = 'Default Workspace Root';
+          lockPath.textContent = m.workspaceDir || '-';
+          lockBadge.style.display = 'none';
+        }
+      }
+
+      function renderWorkers(workers) {
+        const list = Array.isArray(workers) ? workers : [];
+        $('workersCountTag').textContent = String(list.length);
+        const tbody = $('workersTbody');
+        if (!list.length) {
+          tbody.innerHTML = '<tr><td colspan="6" class="empty-row">No workers yet</td></tr>';
+          return;
+        }
+        tbody.innerHTML = list.map((w) => {
+          const urlCell = w.geminiUrl
+            ? `<a href="${esc(w.geminiUrl)}" target="_blank" rel="noopener noreferrer" class="truncate mono-cell" title="${esc(w.geminiUrl)}">${esc(w.geminiUrl)}</a>`
+            : '<span style="color:var(--text-dim)">-</span>';
+          const wt = [w.worktree, w.branch ? '(' + w.branch + ')' : ''].filter(Boolean).join(' ');
+          return `
+            <tr>
+              <td class="mono-cell">${esc(w.workerId)}</td>
+              <td><span class="badge badge-${esc(w.provider || 'gemini')}">${esc(w.provider || 'gemini')}</span></td>
+              <td>${urlCell}</td>
+              <td class="mono-cell"><span class="truncate" title="${esc(wt)}">${esc(wt || '-')}</span></td>
+              <td class="mono-cell">${esc(w.lastTaskId || '-')}</td>
+              <td class="mono-cell" style="color:var(--text-muted)">${esc(fmtTime(w.updatedAt))}</td>
+            </tr>
+          `;
+        }).join('');
+      }
+
+      function renderTasks(tasks) {
+        const list = Array.isArray(tasks) ? tasks : [];
+        $('tasksCountTag').textContent = String(list.length);
+        const tbody = $('tasksTbody');
+        if (!list.length) {
+          tbody.innerHTML = '<tr><td colspan="7" class="empty-row">No tasks yet</td></tr>';
+          return;
+        }
+        const rows = [];
+        for (const t of list) {
+          const isExpanded = expandedTasks.has(t.taskId);
+          const markerCell = t.doneMarker
+            ? (t.doneMarkerSeen
+              ? '<span class="badge badge-done">seen</span>'
+              : '<span style="color:var(--text-dim)">pending</span>')
+            : '<span style="color:var(--text-dim)">-</span>';
+          const cancelBtn = t.status === 'queued'
+            ? `<button type="button" class="btn-danger btn-sm" data-cancel-task="${esc(t.taskId)}">Cancel</button>`
+            : '';
+          rows.push(`
+            <tr data-toggle-task="${esc(t.taskId)}" style="cursor:pointer;">
+              <td class="mono-cell">${isExpanded ? '▾ ' : '▸ '}${esc(t.taskId)}</td>
+              <td><span class="badge badge-${esc(t.status || 'failed')}">${esc(t.status || 'unknown')}</span></td>
+              <td><span class="badge badge-${esc(t.provider || 'gemini')}">${esc(t.provider || 'gemini')}</span></td>
+              <td class="mono-cell">${esc(t.workerId || '-')}</td>
+              <td>${markerCell}</td>
+              <td><span class="truncate" title="${esc(t.prompt || '')}">${esc(t.prompt || '')}</span></td>
+              <td onclick="event.stopPropagation()">${cancelBtn}</td>
+            </tr>
+          `);
+          if (isExpanded) {
+            const textStr = t.text ? String(t.text) : '(no reply text yet)';
+            const resJsonStr = t.resultJson ? JSON.stringify(t.resultJson, null, 2) : '(none)';
+            const errStr = t.error ? JSON.stringify(t.error, null, 2) : null;
+            rows.push(`
+              <tr class="detail-row">
+                <td colspan="7">
+                  <div style="margin-bottom:8px; font-size:12px; color:var(--text-muted); font-family:var(--mono);">
+                    created=${esc(fmtTime(t.createdAt))} · started=${esc(fmtTime(t.startedAt))} · finished=${esc(fmtTime(t.finishedAt))}
+                    ${t.worktree ? ' · worktree=' + esc(t.worktree) : ''}
+                    ${t.geminiUrl ? ` · <a href="${esc(t.geminiUrl)}" target="_blank" rel="noopener noreferrer">Open Chat</a>` : ''}
+                  </div>
+                  <div class="detail-grid">
+                    <div>
+                      <div class="detail-block-title">Reply Text</div>
+                      <pre class="code-pre" style="margin-top:0; max-height:200px;">${esc(textStr)}</pre>
+                    </div>
+                    <div>
+                      <div class="detail-block-title">Result JSON (${esc(t.resultFile || '')})</div>
+                      <pre class="code-pre" style="margin-top:0; max-height:200px;">${esc(resJsonStr)}</pre>
+                    </div>
+                    ${errStr ? `
+                      <div>
+                        <div class="detail-block-title" style="color:var(--red)">Error</div>
+                        <pre class="code-pre" style="margin-top:0; max-height:200px; border-color:rgba(248,113,113,0.4);">${esc(errStr)}</pre>
+                      </div>
+                    ` : ''}
+                  </div>
+                </td>
+              </tr>
+            `);
+          }
+        }
+        tbody.innerHTML = rows.join('');
+      }
+
+      async function refreshAll({ forceConfig = false } = {}) {
+        const [stRes, cfgRes, mcpRes, wkRes, tkRes] = await Promise.all([
+          api('GET', '/status'),
+          api('GET', '/config'),
+          api('GET', '/remote-mcp/status'),
+          api('GET', '/workers'),
+          api('GET', '/tasks?limit=30'),
+        ]);
+        if (stRes.ok) renderStatus(stRes.json.data);
+        if (cfgRes.ok) populateConfigForm(cfgRes.json.data, forceConfig || !configLoadedOnce);
+        if (mcpRes.ok) renderRemoteMcp(mcpRes.json.data);
+        if (wkRes.ok) renderWorkers(wkRes.json.data.workers);
+        if (tkRes.ok) renderTasks(tkRes.json.data.tasks);
+      }
+
+      function setupAutoRefresh() {
+        clearInterval(autoRefreshTimer);
+        if ($('autoRefreshToggle').checked) {
+          autoRefreshTimer = setInterval(() => {
+            if (!document.hidden) refreshAll();
+          }, 3000);
+        }
+      }
+
+      // Event Listeners
+      $('refreshBtn').addEventListener('click', () => {
+        refreshAll();
+        showToast('Refreshed');
+      });
+
+      $('autoRefreshToggle').addEventListener('change', setupAutoRefresh);
+
+      $('tokenToggleBtn').addEventListener('click', () => {
+        $('authBar').classList.toggle('visible');
+        if ($('authBar').classList.contains('visible')) {
+          $('tokenInput').value = getToken();
+          $('tokenInput').focus();
+        }
+      });
+
+      $('saveTokenBtn').addEventListener('click', () => {
+        setToken($('tokenInput').value.trim());
+        $('authBar').classList.remove('visible');
+        showToast('Token saved to sessionStorage', 'ok');
+        refreshAll({ forceConfig: true });
+      });
+
+      $('clearTokenBtn').addEventListener('click', () => {
+        setToken('');
+        $('tokenInput').value = '';
+        showToast('Token cleared');
+        refreshAll();
+      });
+
+      // Mark config dirty when user types
+      ['cfgPrefix', 'cfgMinInterval', 'cfgJitter', 'cfgDailyLimit', 'cfgWorkspaceDir', 'cfgRemotePort'].forEach((id) => {
+        $(id).addEventListener('input', () => { configDirty = true; });
+      });
+
+      $('reloadConfigBtn').addEventListener('click', async () => {
+        const r = await api('GET', '/config');
+        if (r.ok) {
+          populateConfigForm(r.json.data, true);
+          $('configMsg').textContent = 'Reloaded from relay';
+          $('configMsg').className = 'inline-msg';
+        }
+      });
+
+      $('configForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = $('saveConfigBtn');
+        const msg = $('configMsg');
+        btn.disabled = true;
+        msg.textContent = 'Saving...';
+        msg.className = 'inline-msg';
+        try {
+          const payload = {
+            defaultPromptPrefix: $('cfgPrefix').value.trim(),
+            minIntervalMs: Number($('cfgMinInterval').value),
+            jitterMs: Number($('cfgJitter').value),
+            dailyLimit: Number($('cfgDailyLimit').value),
+            workspaceDir: $('cfgWorkspaceDir').value.trim(),
+            remoteMcpPort: Number($('cfgRemotePort').value),
+          };
+          const r = await api('POST', '/config', payload);
+          if (!r.ok) {
+            const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+            msg.textContent = errMsg;
+            msg.className = 'inline-msg err';
+            showToast('Save failed: ' + errMsg, 'err');
+          } else {
+            populateConfigForm(r.json.data, true);
+            msg.textContent = 'Saved & applied live';
+            msg.className = 'inline-msg ok';
+            showToast('Config saved', 'ok');
+            await refreshAll();
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      // Workspace MCP Start / Stop
+      $('mcpStartBtn').addEventListener('click', async () => {
+        const btn = $('mcpStartBtn');
+        btn.disabled = true;
+        btn.textContent = 'Starting...';
+        try {
+          const r = await api('POST', '/remote-mcp/start', {});
+          if (r.ok) {
+            renderRemoteMcp(r.json.data);
+            showToast('Workspace MCP started on port ' + r.json.data.port, 'ok');
+          } else {
+            const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+            showToast('Start failed: ' + errMsg, 'err');
+            await refreshAll();
+          }
+        } finally {
+          btn.textContent = 'Start';
+        }
+      });
+
+      $('mcpStopBtn').addEventListener('click', async () => {
+        const btn = $('mcpStopBtn');
+        btn.disabled = true;
+        btn.textContent = 'Stopping...';
+        try {
+          const r = await api('POST', '/remote-mcp/stop', {});
+          if (r.ok) {
+            renderRemoteMcp(r.json.data);
+            showToast('Workspace MCP stopped', 'ok');
+          } else {
+            const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+            showToast('Stop failed: ' + errMsg, 'err');
+          }
+        } finally {
+          btn.textContent = 'Stop';
+        }
+      });
+
+      // Copy buttons
+      document.addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-copy-target]');
+        if (!btn) return;
+        const target = $(btn.getAttribute('data-copy-target'));
+        const text = target ? target.textContent.trim() : '';
+        if (!text || text === '-') return;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+          } else {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+          }
+          showToast('Copied to clipboard', 'ok');
+        } catch (_) {
+          showToast('Copy failed', 'err');
+        }
+      });
+
+      // Probe buttons
+      async function runProbe(provider) {
+        const msg = $('probeMsg');
+        const out = $('probeOutput');
+        const hideBtn = $('clearProbeBtn');
+        $('probeGeminiBtn').disabled = true;
+        $('probeChatgptBtn').disabled = true;
+        msg.textContent = 'Probing ' + provider + '...';
+        msg.className = 'inline-msg';
+        try {
+          const r = await api('POST', '/probe', { provider });
+          out.style.display = 'block';
+          hideBtn.style.display = 'inline-flex';
+          out.textContent = JSON.stringify(r.json, null, 2);
+          if (r.ok) {
+            msg.textContent = 'Probe ' + provider + ' OK';
+            msg.className = 'inline-msg ok';
+          } else {
+            const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+            msg.textContent = 'Probe failed: ' + errMsg;
+            msg.className = 'inline-msg err';
+          }
+        } finally {
+          $('probeGeminiBtn').disabled = false;
+          $('probeChatgptBtn').disabled = false;
+        }
+      }
+
+      $('probeGeminiBtn').addEventListener('click', () => runProbe('gemini'));
+      $('probeChatgptBtn').addEventListener('click', () => runProbe('chatgpt'));
+      $('clearProbeBtn').addEventListener('click', () => {
+        $('probeOutput').style.display = 'none';
+        $('clearProbeBtn').style.display = 'none';
+        $('probeMsg').textContent = '';
+      });
+
+      // Quick async task submit
+      $('submitForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const prompt = $('taskPrompt').value.trim();
+        const msg = $('submitMsg');
+        if (!prompt) {
+          msg.textContent = 'Prompt is required';
+          msg.className = 'inline-msg err';
+          return;
+        }
+        const btn = $('submitTaskBtn');
+        btn.disabled = true;
+        msg.textContent = 'Submitting...';
+        msg.className = 'inline-msg';
+        try {
+          const payload = {
+            provider: $('taskProvider').value,
+            prompt,
+          };
+          const wt = $('taskWorktree').value.trim();
+          if (wt) payload.worktree = wt;
+          const pref = $('taskPrefix').value.trim();
+          if (pref) payload.promptPrefix = pref;
+
+          const r = await api('POST', '/tasks', payload);
+          if (!r.ok) {
+            const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+            msg.textContent = errMsg;
+            msg.className = 'inline-msg err';
+            showToast('Submit failed: ' + errMsg, 'err');
+          } else {
+            const d = r.json.data;
+            msg.textContent = 'Submitted ' + d.taskId + ' (worker ' + d.workerId + ')';
+            msg.className = 'inline-msg ok';
+            $('taskPrompt').value = '';
+            showToast('Task queued: ' + d.taskId, 'ok');
+            await refreshAll();
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      // Tasks table expand / cancel delegation
+      $('tasksTbody').addEventListener('click', async (e) => {
+        const cancelBtn = e.target.closest('[data-cancel-task]');
+        if (cancelBtn) {
+          const taskId = cancelBtn.getAttribute('data-cancel-task');
+          cancelBtn.disabled = true;
+          const r = await api('POST', '/tasks/' + encodeURIComponent(taskId) + '/cancel', {});
+          if (r.ok) {
+            showToast('Cancelled ' + taskId, 'ok');
+          } else {
+            const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+            showToast('Cancel failed: ' + errMsg, 'err');
+          }
+          await refreshAll();
+          return;
+        }
+
+        const row = e.target.closest('[data-toggle-task]');
+        if (row) {
+          const taskId = row.getAttribute('data-toggle-task');
+          if (expandedTasks.has(taskId)) expandedTasks.delete(taskId);
+          else expandedTasks.add(taskId);
+          const tkRes = await api('GET', '/tasks?limit=30');
+          if (tkRes.ok) renderTasks(tkRes.json.data.tasks);
+        }
+      });
+
+      // Initial boot
+      $('tokenInput').value = getToken();
+      refreshAll({ forceConfig: true });
+      setupAutoRefresh();
+    })();
+  </script>
+</body>
+</html>

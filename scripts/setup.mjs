@@ -4,7 +4,7 @@
 //
 // Usage:
 //   node scripts/setup.mjs [--agent auto|antigravity|cursor|claude|codex|all|none]
-//                          [--prefix @webcodex] [--port 8765] [--no-start] [--json]
+//                          [--prefix @workspace] [--workspace <dir>] [--port 8765] [--no-start] [--json]
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,6 +26,7 @@ function parseArgs(argv) {
   const opts = {
     agent: 'auto',
     prefix: process.env.GB_PROMPT_PREFIX || '',
+    workspace: process.env.GB_WORKSPACE_DIR ? path.resolve(process.env.GB_WORKSPACE_DIR) : '',
     port: Number(process.env.GB_PORT || 8765),
     startRelay: true,
     json: false,
@@ -38,6 +39,7 @@ function parseArgs(argv) {
     };
     if (a === '--agent') opts.agent = String(next()).trim().toLowerCase();
     else if (a === '--prefix') opts.prefix = String(next()).trim();
+    else if (a === '--workspace') opts.workspace = path.resolve(String(next()).trim());
     else if (a === '--port') opts.port = Number(next());
     else if (a === '--no-start') opts.startRelay = false;
     else if (a === '--json') opts.json = true;
@@ -46,7 +48,7 @@ function parseArgs(argv) {
         'Gemini Bridge Setup\n\n' +
         'Usage:\n' +
         '  node scripts/setup.mjs [--agent auto|antigravity|cursor|claude|codex|all|none]\n' +
-        '                         [--prefix @webcodex] [--port 8765] [--no-start] [--json]\n'
+        '                         [--prefix @workspace] [--workspace <dir>] [--port 8765] [--no-start] [--json]\n'
       );
       process.exit(0);
     }
@@ -65,9 +67,10 @@ async function fetchStatus(baseUrl) {
   }
 }
 
-function startRelayDetached({ port, prefix }) {
+function startRelayDetached({ port, prefix, workspace }) {
   const env = { ...process.env, GB_PORT: String(port) };
   if (prefix) env.GB_PROMPT_PREFIX = prefix;
+  if (workspace) env.GB_WORKSPACE_DIR = workspace;
   const child = spawn(process.execPath, [RELAY_ENTRY], {
     cwd: ROOT,
     env,
@@ -119,7 +122,7 @@ async function main() {
   let startedPid = null;
 
   if (!status && opts.startRelay) {
-    startedPid = startRelayDetached({ port: opts.port, prefix: opts.prefix });
+    startedPid = startRelayDetached({ port: opts.port, prefix: opts.prefix, workspace: opts.workspace });
     for (let i = 0; i < 25; i++) {
       await sleep(200);
       status = await fetchStatus(baseUrl);
@@ -184,12 +187,15 @@ async function main() {
     cliHints.push('codex mcp add gemini-bridge-worker -- node "' + toForwardSlash(MCP_ENTRY) + '"');
   }
 
+  const webUiUrl = baseUrl + '/';
   const report = {
     ok: true,
     nodeVersion: process.versions.node,
     rootDir: ROOT,
     extensionDir: EXT_DIR,
+    workspaceDir: opts.workspace || null,
     relayUrl: baseUrl,
+    webUiUrl,
     relayRunning: !!status,
     relayStartedPid: startedPid,
     relayVersion: status ? status.version : null,
@@ -213,6 +219,10 @@ async function main() {
   process.stdout.write('=== Gemini Bridge Setup ===\n');
   process.stdout.write('Node.js      : v' + report.nodeVersion + '\n');
   process.stdout.write('Relay        : ' + (report.relayRunning ? 'ONLINE (' + baseUrl + ', v' + report.relayVersion + ')' : 'OFFLINE') + (startedPid ? ' [started PID ' + startedPid + ']' : '') + '\n');
+  process.stdout.write('Web UI       : ' + report.webUiUrl + '\n');
+  if (report.workspaceDir) {
+    process.stdout.write('Workspace    : ' + report.workspaceDir + '\n');
+  }
   process.stdout.write('Extension    : ' + (report.extensionConnected ? 'CONNECTED (v' + report.extensionVersion + ')' : 'NOT CONNECTED') + '\n');
   process.stdout.write('ExtensionDir : ' + EXT_DIR + '\n');
   if (mcpConfigured.length) {

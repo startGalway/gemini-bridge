@@ -29,8 +29,8 @@ const HELP = `Gemini Bridge CLI
   --stable <ms>       文本稳定多久视为生成完成（默认 1200）
   --debug             在 JSON 输出中附带 DOM 轮询快照（排查“回答被截断”或页面改版时使用）
   --probe 的输出额外包含 permissionPrompt（页面上权限询问弹窗的按钮/上下文，只读不点击）
-  --click-permission <always|once|deny>   点击权限询问弹窗里的对应按钮；必须同时加 --yes 才会真正点击
-                      （always=始终允许, once=允许一次, deny=不允许；只作用于当前激活的 Gemini 标签页）
+  --click-permission <always|allow|once|deny>   点击权限询问弹窗里的对应按钮；必须同时加 --yes 才会真正点击
+                      （always=始终允许, allow=允许, once=允许一次, deny=不允许/拒绝；只作用于当前激活的 Gemini 标签页）
   --yes               确认执行 --click-permission
   --relay <url>       中继地址（默认 http://127.0.0.1:8765，或环境变量 GB_RELAY / GB_PORT）
   --token <token>     中继访问令牌（中继设置了 GB_TOKEN 时使用，或环境变量 GB_TOKEN）
@@ -42,6 +42,7 @@ const HELP = `Gemini Bridge CLI
   --worktree <path>   配合 --submit 指定工作目录 / git worktree 路径
   --branch <name>     配合 --submit 指定 git 分支名
   --done-marker <str> 配合 --submit / --followup 指定完成标记（默认 <<TASK_DONE>>）
+  --prefix <str>      配合 --submit / --followup 指定自定义提示词前缀（如 @workspace；覆盖中继默认前缀）
   --json              输出完整 JSON（含耗时等元数据）
   -h, --help          显示本帮助
 
@@ -78,6 +79,7 @@ function parseArgs(argv) {
     worktree: undefined,
     branch: undefined,
     doneMarker: undefined,
+    prefix: undefined,
     relay: process.env.GB_RELAY || ('http://127.0.0.1:' + (process.env.GB_PORT || 8765)),
     token: process.env.GB_TOKEN || '',
     help: false,
@@ -108,6 +110,7 @@ function parseArgs(argv) {
     else if (a === '--worktree') opts.worktree = next();
     else if (a === '--branch') opts.branch = next();
     else if (a === '--done-marker') opts.doneMarker = next();
+    else if (a === '--prefix') opts.prefix = next();
     else if (a === '--json') opts.json = true;
     else if (a === '--debug') { opts.debug = true; opts.json = true; }
     else if (a === '--timeout') { opts.timeout = Number(next()); if (!Number.isFinite(opts.timeout)) fail('--timeout 需要数字'); }
@@ -204,7 +207,7 @@ async function main() {
   }
 
   if (opts.permission) {
-    if (!['always', 'once', 'deny'].includes(opts.permission)) fail('--click-permission 只接受 always / once / deny', 2);
+    if (!['always', 'allow', 'once', 'deny'].includes(opts.permission)) fail('--click-permission 只接受 always / allow / once / deny', 2);
     if (!opts.yes) fail('未加 --yes，本次不会点击任何按钮。先用 --probe 确认 permissionPrompt，再决定是否加 --yes 点击 ' + opts.permission + '。', 2);
     const { data } = await callRelay(opts, 'POST', '/permission', { option: opts.permission, confirm: true }, 40000);
     if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); if (!data.ok) process.exit(1); return; }
@@ -274,6 +277,7 @@ async function main() {
     if (opts.timeout !== undefined) body.timeoutMs = opts.timeout;
     if (opts.stable !== undefined) body.stableMs = opts.stable;
     if (opts.doneMarker !== undefined) body.doneMarker = opts.doneMarker;
+    if (opts.prefix !== undefined) body.promptPrefix = opts.prefix;
     const { data } = await callRelay(opts, 'POST', '/workers/' + encodeURIComponent(opts.followup) + '/followup', body, 30000);
     if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); if (!data.ok) process.exit(1); return; }
     if (!data.ok) { printError(data.error); process.exit(1); }
@@ -297,6 +301,7 @@ async function main() {
     if (opts.worktree !== undefined) body.worktree = opts.worktree;
     if (opts.branch !== undefined) body.branch = opts.branch;
     if (opts.doneMarker !== undefined) body.doneMarker = opts.doneMarker;
+    if (opts.prefix !== undefined) body.promptPrefix = opts.prefix;
     if (opts.newChatExplicit !== undefined) body.newChat = opts.newChatExplicit;
     if (opts.timeout !== undefined) body.timeoutMs = opts.timeout;
     if (opts.stable !== undefined) body.stableMs = opts.stable;

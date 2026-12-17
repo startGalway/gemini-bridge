@@ -12,6 +12,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { MiniWebSocket, acceptKey } from './ws.mjs';
 import { TaskStore, STATE_DIR, ROOT } from './task-store.mjs';
+import { TunnelManager, normalizePublicUrl } from './tunnel.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_HTML_PATH = path.join(__dirname, 'ui.html');
@@ -136,6 +137,12 @@ function initSettings() {
   const envWorkspace = (process.env.GB_WORKSPACE_DIR !== undefined && String(process.env.GB_WORKSPACE_DIR).trim() !== '')
     ? path.resolve(String(process.env.GB_WORKSPACE_DIR).trim())
     : undefined;
+  const envTunnelToken = process.env.GB_TUNNEL_TOKEN !== undefined
+    ? String(process.env.GB_TUNNEL_TOKEN).trim()
+    : undefined;
+  const envTunnelPublicUrl = process.env.GB_TUNNEL_PUBLIC_URL !== undefined
+    ? normalizePublicUrl(String(process.env.GB_TUNNEL_PUBLIC_URL))
+    : undefined;
 
   const pMin = Number(persisted.minIntervalMs);
   const pJitter = Number(persisted.jitterMs);
@@ -163,10 +170,29 @@ function initSettings() {
     remoteMcpPort: (envRemotePort !== undefined && Number.isInteger(envRemotePort) && envRemotePort >= 1 && envRemotePort <= 65535)
       ? envRemotePort
       : (Number.isInteger(pPort) && pPort >= 1 && pPort <= 65535 ? pPort : 8766),
+    tunnelToken: envTunnelToken !== undefined
+      ? envTunnelToken
+      : (typeof persisted.tunnelToken === 'string' ? persisted.tunnelToken.trim() : ''),
+    tunnelPublicUrl: envTunnelPublicUrl !== undefined
+      ? envTunnelPublicUrl
+      : normalizePublicUrl(typeof persisted.tunnelPublicUrl === 'string' ? persisted.tunnelPublicUrl : ''),
   };
 }
 
 const settings = initSettings();
+
+function publicSettings() {
+  return {
+    defaultPromptPrefix: settings.defaultPromptPrefix,
+    minIntervalMs: settings.minIntervalMs,
+    jitterMs: settings.jitterMs,
+    dailyLimit: settings.dailyLimit,
+    workspaceDir: settings.workspaceDir,
+    remoteMcpPort: settings.remoteMcpPort,
+    hasTunnelToken: !!settings.tunnelToken,
+    tunnelPublicUrl: settings.tunnelPublicUrl || '',
+  };
+}
 
 function applyConfigPatch(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -228,6 +254,33 @@ function applyConfigPatch(body) {
     next.remoteMcpPort = n;
   }
 
+  if ('tunnelToken' in body) {
+    if (body.tunnelToken !== null && typeof body.tunnelToken !== 'string') {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'tunnelToken 必须是字符串' } };
+    }
+    const raw = body.tunnelToken == null ? '' : body.tunnelToken.trim();
+    if (raw.length > 4096) {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'tunnelToken 长度过长' } };
+    }
+    next.tunnelToken = raw;
+  }
+
+  if ('tunnelPublicUrl' in body) {
+    if (body.tunnelPublicUrl !== null && typeof body.tunnelPublicUrl !== 'string') {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'tunnelPublicUrl 必须是字符串' } };
+    }
+    const raw = body.tunnelPublicUrl == null ? '' : body.tunnelPublicUrl.trim();
+    if (raw) {
+      const normalized = normalizePublicUrl(raw);
+      if (!normalized) {
+        return { ok: false, error: { code: 'INVALID_CONFIG', message: 'tunnelPublicUrl 必须是合法的 https:// 或 http:// 地址' } };
+      }
+      next.tunnelPublicUrl = normalized;
+    } else {
+      next.tunnelPublicUrl = '';
+    }
+  }
+
   Object.assign(settings, next);
   taskStore.updateSettings(settings);
 
@@ -246,7 +299,7 @@ function applyConfigPatch(body) {
     } catch (_) { /* ignore */ }
   }
 
-  return { ok: true, data: { ...settings } };
+  return { ok: true, data: publicSettings() };
 }
 
 // ---------------------------------------------------------------------------
@@ -292,6 +345,8 @@ const remoteMcp = {
   startPromise: null,
 };
 
+const tunnelManager = new TunnelManager({ stateDir: STATE_DIR, log: (...a) => log(...a) });
+
 function isRemoteMcpRunning() {
   return !!(remoteMcp.proc && remoteMcp.proc.exitCode === null && remoteMcp.proc.signalCode === null && !remoteMcp.proc.killed);
 }
@@ -313,7 +368,14 @@ function getRemoteMcpStatus() {
     token,
     workspaceDir,
     activeWorktree,
-    cloudflaredCmd: `cloudflared tunnel --url http://${host}:${port}`,
+    cloudflaredCmd: settings.tunnelToken
+      ? 'cloudflared tunnel run --token <YOUR_TUNNEL_TOKEN>'
+      : `cloudflared tunnel --url http://${host}:${port}`,
+    tunnel: tunnelManager.getStatus({
+      mcpToken: token,
+      tunnelToken: settings.tunnelToken,
+      tunnelPublicUrl: settings.tunnelPublicUrl,
+    }),
   };
 }
 
@@ -948,7 +1010,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && pathname === '/config') {
-      sendJson(res, 200, { ok: true, data: { ...settings } });
+      sendJson(res, 200, { ok: true, data: publicSettings() });
       return;
     }
 
@@ -975,7 +1037,40 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/remote-mcp/stop') {
       try { await readJson(req); } catch (_) { /* body optional */ }
+      await tunnelManager.stop();
       await stopRemoteMcp();
+      sendJson(res, 200, { ok: true, data: getRemoteMcpStatus() });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/remote-mcp/tunnel/start') {
+      let body = {};
+      try { body = await readJson(req); } catch (_) { /* body optional */ }
+      const mcpResp = await startRemoteMcp();
+      if (!mcpResp.body || !mcpResp.body.ok) {
+        sendJson(res, mcpResp.status || 500, mcpResp.body);
+        return;
+      }
+      const mcpStatus = getRemoteMcpStatus();
+      const tResp = await tunnelManager.start({
+        targetPort: mcpStatus.port,
+        mcpToken: mcpStatus.token,
+        tunnelToken: settings.tunnelToken,
+        tunnelPublicUrl: settings.tunnelPublicUrl,
+        mode: typeof body.mode === 'string' ? body.mode.trim().toLowerCase() : 'auto',
+        autoDownload: body.autoDownload !== false,
+      });
+      if (!tResp.ok) {
+        sendJson(res, tResp.status || 500, { ok: false, error: tResp.error, data: getRemoteMcpStatus() });
+        return;
+      }
+      sendJson(res, 200, { ok: true, data: getRemoteMcpStatus() });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/remote-mcp/tunnel/stop') {
+      try { await readJson(req); } catch (_) { /* body optional */ }
+      await tunnelManager.stop();
       sendJson(res, 200, { ok: true, data: getRemoteMcpStatus() });
       return;
     }
@@ -1182,6 +1277,7 @@ server.listen(PORT, HOST, () => {
 
 function shutdown() {
   log('shutting down');
+  tunnelManager.killSync();
   killRemoteMcpSync();
   server.close();
   process.exit(0);
@@ -1189,4 +1285,7 @@ function shutdown() {
 
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
-process.on('exit', killRemoteMcpSync);
+process.on('exit', () => {
+  tunnelManager.killSync();
+  killRemoteMcpSync();
+});

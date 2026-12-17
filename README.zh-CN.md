@@ -296,6 +296,9 @@ node agent/ask.mjs "用三句话总结 Raft 的选主流程"
 | `GB_REMOTE_HOST` | `127.0.0.1` | 内置 Workspace MCP 服务端（`remote-mcp/server.mjs`）监听地址 |
 | `GB_REMOTE_PORT` | `8766` | 内置 Workspace MCP 服务端监听端口 |
 | `GB_REMOTE_TOKEN` | *(自动生成)* | 可选固定鉴权令牌；未设置时自动生成并持久化到 `.gemini-bridge/remote-mcp.json` |
+| `GB_TUNNEL_TOKEN` | *(空)* | 可选 Cloudflare 固定隧道 Token（进阶固定域名模式；支持在 Web UI 写入，不回显明文） |
+| `GB_TUNNEL_PUBLIC_URL` | *(空)* | 可选自定义永久 HTTPS 域名（如 `https://mcp.yourdomain.com`），配合 `GB_TUNNEL_TOKEN` 使用 |
+| `GB_CLOUDFLARED_BIN` | *(自动)* | 可选 `cloudflared` 二进制路径（默认优先检测系统 `PATH`，缺失时自动下载至 `.gemini-bridge/bin/`） |
 | `GB_REMOTE_NO_AUTH` | *(未启用)* | 仅限本地调试：设为 `1` 时关闭 Workspace MCP 令牌校验 |
 | `GB_MAX_ATTACHMENTS` | `10` | 单次请求最大附件数量 |
 | `GB_MAX_FILE_MB` | `20` | 单附件最大体积（MB） |

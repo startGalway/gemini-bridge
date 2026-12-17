@@ -856,8 +856,34 @@
         <div class="kv-list">
           <div class="kv-row">
             <div class="kv-label">
-              <span>Secret Path URL (Recommended for Web Connectors)</span>
-              <span class="field-hint">No custom header needed</span>
+              <span>Public HTTPS Tunnel (cloudflared)</span>
+              <span class="pill offline" id="tunnelStatusPill" style="padding: 1px 8px; font-size: 10.5px;">
+                <span class="dot"></span>
+                <span id="tunnelStatusText">Stopped</span>
+              </span>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+              <button type="button" class="btn-primary btn-sm" id="tunnelStartBtn">Start Public Tunnel</button>
+              <button type="button" class="btn-danger btn-sm" id="tunnelStopBtn" disabled>Stop Tunnel</button>
+              <span class="field-hint" id="tunnelModeHint">Quick Tunnel (no account) · auto-downloads cloudflared if missing</span>
+            </div>
+          </div>
+
+          <div class="kv-row">
+            <div class="kv-label">
+              <span>Public Connector URL (Paste into Gemini / ChatGPT)</span>
+              <span class="field-hint" id="tunnelPublicHint">Start tunnel to generate HTTPS URL</span>
+            </div>
+            <div class="copy-box">
+              <code id="mcpPublicSecretUrl">-</code>
+              <button type="button" class="btn-sm" data-copy-target="mcpPublicSecretUrl">Copy</button>
+            </div>
+          </div>
+
+          <div class="kv-row">
+            <div class="kv-label">
+              <span>Local Secret Path URL</span>
+              <span class="field-hint">Loopback only</span>
             </div>
             <div class="copy-box">
               <code id="mcpSecretUrl">-</code>
@@ -867,7 +893,7 @@
 
           <div class="kv-row">
             <div class="kv-label">
-              <span>Bearer Endpoint URL</span>
+              <span>Local Bearer Endpoint URL</span>
               <span class="field-hint">Authorization: Bearer &lt;token&gt;</span>
             </div>
             <div class="copy-box">
@@ -878,14 +904,40 @@
 
           <div class="kv-row">
             <div class="kv-label">
-              <span>Cloudflared HTTPS Tunnel Command</span>
-              <span class="field-hint">Expose loopback over HTTPS</span>
+              <span>Manual CLI Tunnel Command</span>
+              <span class="field-hint">Optional manual run</span>
             </div>
             <div class="copy-box">
               <code id="mcpCloudflaredCmd">-</code>
               <button type="button" class="btn-sm" data-copy-target="mcpCloudflaredCmd">Copy</button>
             </div>
           </div>
+
+          <details style="margin-top: 4px; background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px;">
+            <summary style="cursor: pointer; font-size: 12px; font-weight: 600; color: var(--accent);">
+              Pro Mode: Permanent Domain (Optional Cloudflare Tunnel Token)
+            </summary>
+            <div class="form-grid" style="margin-top: 10px;">
+              <div class="field full">
+                <label for="cfgTunnelToken">
+                  Cloudflare Tunnel Token
+                  <span class="field-hint" id="tunnelTokenState">Not set (uses free Quick Tunnel)</span>
+                </label>
+                <input type="password" id="cfgTunnelToken" class="mono" placeholder="Leave blank to keep existing, or paste tunnel token..." autocomplete="off" />
+              </div>
+              <div class="field full">
+                <label for="cfgTunnelPublicUrl">
+                  Custom Public Base URL
+                  <span class="field-hint">e.g. https://mcp.yourdomain.com (configured in Cloudflare Zero Trust)</span>
+                </label>
+                <input type="text" id="cfgTunnelPublicUrl" class="mono" placeholder="https://mcp.yourdomain.com" />
+              </div>
+            </div>
+            <div style="display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px;">
+              <button type="button" class="btn-sm" id="clearTunnelTokenBtn">Clear Token</button>
+              <button type="button" class="btn-primary btn-sm" id="saveTunnelCfgBtn">Save Tunnel Settings</button>
+            </div>
+          </details>
 
           <div class="kv-row">
             <div class="kv-label"><span>Sandbox Lock</span></div>
@@ -1149,6 +1201,10 @@
         $('cfgDailyLimit').value = cfg.dailyLimit ?? 100;
         $('cfgWorkspaceDir').value = cfg.workspaceDir || '';
         $('cfgRemotePort').value = cfg.remoteMcpPort ?? 8766;
+        $('cfgTunnelPublicUrl').value = cfg.tunnelPublicUrl || '';
+        $('tunnelTokenState').textContent = cfg.hasTunnelToken
+          ? 'Saved (Named Tunnel mode enabled)'
+          : 'Not set (uses free Quick Tunnel)';
         configLoadedOnce = true;
         if (force) configDirty = false;
       }
@@ -1168,6 +1224,24 @@
         $('mcpSecretUrl').textContent = m.secretPathUrl || '-';
         $('mcpEndpointUrl').textContent = m.endpointUrl || '-';
         $('mcpCloudflaredCmd').textContent = m.cloudflaredCmd || '-';
+
+        const tun = m.tunnel || {};
+        const tRunning = !!tun.running;
+        const tStarting = !!tun.starting;
+        const tPill = $('tunnelStatusPill');
+        tPill.className = 'pill ' + (tRunning ? 'online' : 'offline');
+        $('tunnelStatusText').textContent = tStarting
+          ? 'Starting...'
+          : (tRunning ? ('Online (' + (tun.mode || 'quick') + ') · PID ' + (tun.pid || '?')) : 'Stopped');
+        $('tunnelStartBtn').disabled = tRunning || tStarting;
+        $('tunnelStopBtn').disabled = !tRunning && !tStarting;
+        $('tunnelModeHint').textContent = tun.hasTunnelToken
+          ? 'Named Tunnel mode (permanent domain via Tunnel Token)'
+          : 'Quick Tunnel (no account) · auto-downloads cloudflared if missing';
+        $('mcpPublicSecretUrl').textContent = tun.publicSecretMcpUrl || '-';
+        $('tunnelPublicHint').textContent = tun.publicSecretMcpUrl
+          ? (tun.mode === 'named' ? 'Permanent HTTPS connector URL' : 'Temporary TryCloudflare HTTPS URL')
+          : (tun.lastError ? ('Error: ' + tun.lastError) : 'Start tunnel to generate HTTPS URL');
 
         const lockBanner = $('mcpLockBanner');
         const lockLabel = $('mcpLockLabel');
@@ -1415,6 +1489,73 @@
           }
         } finally {
           btn.textContent = 'Stop';
+        }
+      });
+
+      // Public Cloudflare Tunnel Start / Stop + Pro settings
+      $('tunnelStartBtn').addEventListener('click', async () => {
+        const btn = $('tunnelStartBtn');
+        btn.disabled = true;
+        btn.textContent = 'Starting Tunnel...';
+        try {
+          const r = await api('POST', '/remote-mcp/tunnel/start', {});
+          if (r.ok) {
+            renderRemoteMcp(r.json.data);
+            const pub = r.json.data && r.json.data.tunnel && r.json.data.tunnel.publicSecretMcpUrl;
+            showToast(pub ? ('Public Tunnel ready: ' + pub) : 'Public Tunnel started', 'ok');
+          } else {
+            const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+            showToast('Tunnel start failed: ' + errMsg, 'err');
+            if (r.json && r.json.data) renderRemoteMcp(r.json.data);
+          }
+        } finally {
+          btn.textContent = 'Start Public Tunnel';
+        }
+      });
+
+      $('tunnelStopBtn').addEventListener('click', async () => {
+        const btn = $('tunnelStopBtn');
+        btn.disabled = true;
+        btn.textContent = 'Stopping...';
+        try {
+          const r = await api('POST', '/remote-mcp/tunnel/stop', {});
+          if (r.ok) {
+            renderRemoteMcp(r.json.data);
+            showToast('Public Tunnel stopped', 'ok');
+          } else {
+            const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+            showToast('Tunnel stop failed: ' + errMsg, 'err');
+          }
+        } finally {
+          btn.textContent = 'Stop Tunnel';
+        }
+      });
+
+      $('saveTunnelCfgBtn').addEventListener('click', async () => {
+        const payload = { tunnelPublicUrl: $('cfgTunnelPublicUrl').value.trim() };
+        const tok = $('cfgTunnelToken').value.trim();
+        if (tok) payload.tunnelToken = tok;
+        const r = await api('POST', '/config', payload);
+        if (r.ok) {
+          $('cfgTunnelToken').value = '';
+          populateConfigForm(r.json.data, true);
+          await refreshAll({ forceConfig: true });
+          showToast('Tunnel settings saved', 'ok');
+        } else {
+          const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+          showToast('Save failed: ' + errMsg, 'err');
+        }
+      });
+
+      $('clearTunnelTokenBtn').addEventListener('click', async () => {
+        const r = await api('POST', '/config', { tunnelToken: '', tunnelPublicUrl: '' });
+        if (r.ok) {
+          $('cfgTunnelToken').value = '';
+          populateConfigForm(r.json.data, true);
+          await refreshAll({ forceConfig: true });
+          showToast('Tunnel token cleared (reverted to Quick Tunnel)', 'ok');
+        } else {
+          showToast('Clear failed', 'err');
         }
       });
 

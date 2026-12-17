@@ -295,6 +295,9 @@ node agent/ask.mjs "Explain Raft leader election in 3 bullet points"
 | `GB_REMOTE_HOST` | `127.0.0.1` | Listen host for Built-in Workspace MCP server (`remote-mcp/server.mjs`) |
 | `GB_REMOTE_PORT` | `8766` | Listen port for Built-in Workspace MCP server |
 | `GB_REMOTE_TOKEN` | *(auto)* | Optional static token for Workspace MCP; auto-generated & persisted in `.gemini-bridge/remote-mcp.json` when unset |
+| `GB_TUNNEL_TOKEN` | *(empty)* | Optional Cloudflare Named Tunnel token (Pro mode for permanent custom domain; write-only in Web UI) |
+| `GB_TUNNEL_PUBLIC_URL` | *(empty)* | Optional permanent HTTPS base URL (e.g. `https://mcp.yourdomain.com`) paired with `GB_TUNNEL_TOKEN` |
+| `GB_CLOUDFLARED_BIN` | *(auto)* | Optional path to `cloudflared` binary (otherwise auto-detected from `PATH` or auto-downloaded into `.gemini-bridge/bin/`) |
 | `GB_REMOTE_NO_AUTH` | *(unset)* | Set to `1` only for local debugging to disable Workspace MCP token auth |
 | `GB_MAX_ATTACHMENTS` | `10` | Maximum files per request |
 | `GB_MAX_FILE_MB` | `20` | Maximum size per attachment in MB |

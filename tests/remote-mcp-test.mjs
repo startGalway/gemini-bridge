@@ -518,9 +518,57 @@ try {
 
   const statusStopped = await (await fetch(RELAY_BASE + '/remote-mcp/status')).json();
   check(
-    statusStopped.ok === true && statusStopped.data.running === false && statusStopped.data.pid === null,
-    'GET /remote-mcp/status reports running=false after stop',
+    statusStopped.ok === true && statusStopped.data.running === false && statusStopped.data.pid === null &&
+    statusStopped.data.tunnel && statusStopped.data.tunnel.running === false && statusStopped.data.tunnel.mode === 'quick',
+    'GET /remote-mcp/status reports running=false and default quick tunnel mode after stop',
     statusStopped.data,
+  );
+
+  // 9b. Pro Named Tunnel config (tunnelToken is write-only masked in GET /config; tunnelPublicUrl computes permanent URL)
+  const tunCfgRes = await fetch(RELAY_BASE + '/config', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ tunnelToken: 'secret-cf-token-xyz', tunnelPublicUrl: 'https://mcp.example.com/' }),
+  });
+  const tunCfgJson = await tunCfgRes.json();
+  check(
+    tunCfgRes.status === 200 && tunCfgJson.ok === true &&
+    tunCfgJson.data.hasTunnelToken === true &&
+    !('tunnelToken' in tunCfgJson.data) &&
+    tunCfgJson.data.tunnelPublicUrl === 'https://mcp.example.com',
+    'POST /config saves tunnelToken as write-only (masked) and normalizes tunnelPublicUrl',
+    tunCfgJson.data,
+  );
+
+  const tunStatus = await (await fetch(RELAY_BASE + '/remote-mcp/status')).json();
+  check(
+    tunStatus.ok === true && tunStatus.data.tunnel &&
+    tunStatus.data.tunnel.mode === 'named' &&
+    tunStatus.data.tunnel.hasTunnelToken === true &&
+    tunStatus.data.tunnel.publicSecretMcpUrl === `https://mcp.example.com/s/${tunStatus.data.token}/mcp`,
+    'GET /remote-mcp/status switches to named mode and exposes permanent publicSecretMcpUrl',
+    tunStatus.data.tunnel,
+  );
+
+  // Invalid tunnelPublicUrl rejected with 400
+  const badTunRes = await fetch(RELAY_BASE + '/config', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ tunnelPublicUrl: 'not-a-valid-url' }),
+  });
+  check(badTunRes.status === 400, 'Invalid tunnelPublicUrl rejected with 400', badTunRes.status);
+
+  // Clear tunnelToken reverts back to quick mode
+  const clrTunRes = await fetch(RELAY_BASE + '/config', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ tunnelToken: '', tunnelPublicUrl: '' }),
+  });
+  const clrTunJson = await clrTunRes.json();
+  check(
+    clrTunRes.status === 200 && clrTunJson.data.hasTunnelToken === false && clrTunJson.data.tunnelPublicUrl === '',
+    'Clearing tunnelToken reverts cleanly to Quick Tunnel mode',
+    clrTunJson.data,
   );
 
   let healthReachableAfterStop = true;

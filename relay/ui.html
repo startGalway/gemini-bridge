@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Gemini Bridge v0.4.0 — Local Relay Dashboard</title>
+  <title>Gemini Bridge v0.5.0 — Local Relay Dashboard</title>
   <style>
     :root {
       --bg: #0b0f17;
@@ -271,6 +271,86 @@
     .btn-sm {
       padding: 4px 9px;
       font-size: 11.5px;
+    }
+
+    .btn-mode {
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 11.5px;
+      font-family: var(--mono);
+      letter-spacing: 0.3px;
+    }
+
+    .btn-fullaccess {
+      background: var(--green-soft);
+      border-color: rgba(52, 211, 153, 0.45);
+      color: var(--green);
+    }
+    .btn-fullaccess:hover:not(:disabled) {
+      background: rgba(52, 211, 153, 0.24);
+      border-color: var(--green);
+    }
+
+    .btn-readonly {
+      background: var(--amber-soft);
+      border-color: rgba(251, 191, 36, 0.5);
+      color: var(--amber);
+    }
+    .btn-readonly:hover:not(:disabled) {
+      background: rgba(251, 191, 36, 0.24);
+      border-color: var(--amber);
+    }
+
+    /* Inline Project Add Bar */
+    .project-add-bar {
+      display: grid;
+      grid-template-columns: minmax(150px, 220px) 1fr auto;
+      gap: 10px;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+    @media (max-width: 700px) {
+      .project-add-bar { grid-template-columns: 1fr; }
+    }
+
+    /* Diff Viewer */
+    .diff-view {
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: #070b12;
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.5;
+      overflow: auto;
+      max-height: 280px;
+    }
+
+    .diff-line {
+      display: block;
+      white-space: pre-wrap;
+      word-break: break-word;
+      padding: 0 4px;
+      border-radius: 2px;
+    }
+
+    .diff-add {
+      color: var(--green);
+      background: rgba(52, 211, 153, 0.11);
+    }
+
+    .diff-del {
+      color: var(--red);
+      background: rgba(248, 113, 113, 0.11);
+    }
+
+    .diff-meta {
+      color: var(--text-dim);
+    }
+
+    .diff-ctx {
+      color: #cbd5e1;
     }
 
     /* Status Cards */
@@ -635,6 +715,14 @@
     .badge-cancelled { background: rgba(148, 163, 184, 0.16); color: var(--text-muted); }
     .badge-gemini { background: rgba(56, 189, 248, 0.14); color: #7dd3fc; }
     .badge-chatgpt { background: rgba(52, 211, 153, 0.14); color: #6ee7b7; }
+    .badge-branch { background: var(--purple-soft); color: var(--purple); text-transform: none; }
+    .badge-tool-read { background: var(--accent-soft); color: var(--accent); text-transform: none; }
+    .badge-tool-write { background: var(--amber-soft); color: var(--amber); text-transform: none; }
+    .badge-tool-exec { background: var(--purple-soft); color: var(--purple); text-transform: none; }
+    .badge-readonly { background: var(--amber-soft); color: var(--amber); text-transform: uppercase; }
+    .badge-ok { background: var(--green-soft); color: var(--green); text-transform: uppercase; }
+    .badge-err { background: var(--red-soft); color: var(--red); text-transform: uppercase; }
+    .badge-diff { background: rgba(56, 189, 248, 0.12); color: #7dd3fc; font-size: 10px; padding: 1px 6px; }
 
     .detail-row td {
       background: #090e18;
@@ -702,7 +790,7 @@
         <div>
           <h1>
             Gemini Bridge
-            <span class="version-tag" id="versionTag">v0.4.0</span>
+            <span class="version-tag" id="versionTag">v0.5.0</span>
           </h1>
           <div class="subtitle">Local Relay &amp; Built-in Workspace MCP Control Center (127.0.0.1)</div>
         </div>
@@ -847,7 +935,11 @@
             </h2>
             <p class="panel-desc">Streamable HTTP MCP server for Gemini &amp; ChatGPT Custom Connectors.</p>
           </div>
-          <div style="display: flex; gap: 8px;">
+          <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+            <button type="button" class="btn-mode btn-fullaccess" id="mcpReadOnlyBtn" title="Toggle Workspace MCP Read-Only / Full Access mode">
+              <span class="dot"></span>
+              <span id="mcpReadOnlyText">FULL ACCESS</span>
+            </button>
             <button type="button" class="btn-success" id="mcpStartBtn">Start</button>
             <button type="button" class="btn-danger" id="mcpStopBtn" disabled>Stop</button>
           </div>
@@ -888,6 +980,17 @@
             <div class="copy-box">
               <code id="mcpSecretUrl">-</code>
               <button type="button" class="btn-sm" data-copy-target="mcpSecretUrl">Copy</button>
+            </div>
+          </div>
+
+          <div class="kv-row">
+            <div class="kv-label">
+              <span>OAuth 2.0 Discovery URL</span>
+              <span class="field-hint">OAuth 2.0 (PKCE) + Bearer + Secret Path ready</span>
+            </div>
+            <div class="copy-box">
+              <code id="mcpOauthDiscoveryUrl">-</code>
+              <button type="button" class="btn-sm" data-copy-target="mcpOauthDiscoveryUrl">Copy</button>
             </div>
           </div>
 
@@ -952,6 +1055,69 @@
         </div>
       </section>
     </div>
+
+    <!-- Project Inventory -->
+    <section class="panel" id="projectInventoryPanel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Project Inventory <span class="version-tag" id="projectsCountTag">0</span></h2>
+          <p class="panel-desc">Register multiple local repositories for one-click workspace switching or MCP <code>project</code> targeting.</p>
+        </div>
+        <span class="inline-msg" id="projectMsg"></span>
+      </div>
+
+      <form id="addProjectForm" class="project-add-bar">
+        <input type="text" id="projNameInput" placeholder="Project name (e.g. backend)" maxlength="64" autocomplete="off" />
+        <input type="text" id="projPathInput" class="mono" placeholder="Absolute path (e.g. D:\repos\backend)" autocomplete="off" />
+        <button type="submit" class="btn-primary" id="addProjectBtn">Add</button>
+      </form>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Project</th>
+              <th>Git Branch</th>
+              <th>Path</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="projectsTbody">
+            <tr><td colspan="5" class="empty-row">No projects registered yet</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Live Workspace MCP Audit Log & Diff Viewer -->
+    <section class="panel" id="mcpAuditPanel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Live Workspace MCP Audit Log &amp; Diff Viewer <span class="version-tag" id="auditCountTag">0</span></h2>
+          <p class="panel-desc">Auto-refreshes every 3s. Click any row to inspect arguments, exit code / errors, and colorized diff previews.</p>
+        </div>
+        <button type="button" class="btn-danger btn-sm" id="clearAuditBtn">Clear Log</button>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Tool</th>
+              <th>Status</th>
+              <th>Duration (ms)</th>
+              <th>Project / Workspace</th>
+              <th>Summary</th>
+            </tr>
+          </thead>
+          <tbody id="auditTbody">
+            <tr><td colspan="6" class="empty-row">No Workspace MCP tool calls recorded yet</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
 
     <!-- Quick Probe & Async Task Submit -->
     <section class="panel">
@@ -1071,6 +1237,9 @@
     (() => {
       const TOKEN_KEY = 'gb_bridge_token';
       const expandedTasks = new Set();
+      const expandedAudits = new Set();
+      let lastAuditEntries = [];
+      let currentReadOnly = false;
       let configDirty = false;
       let configLoadedOnce = false;
       let autoRefreshTimer = null;
@@ -1139,7 +1308,7 @@
 
       function renderStatus(s) {
         if (!s) return;
-        $('versionTag').textContent = 'v' + (s.version || '0.4.0');
+        $('versionTag').textContent = 'v' + (s.version || '0.5.0');
 
         const connected = !!s.extensionConnected;
         const extVer = s.extension && s.extension.hello && s.extension.hello.version
@@ -1209,6 +1378,22 @@
         if (force) configDirty = false;
       }
 
+      function renderReadOnlyButton(readOnly) {
+        currentReadOnly = !!readOnly;
+        const btn = $('mcpReadOnlyBtn');
+        const txt = $('mcpReadOnlyText');
+        if (!btn || !txt) return;
+        if (currentReadOnly) {
+          btn.className = 'btn-mode btn-readonly';
+          txt.textContent = 'READ-ONLY';
+          btn.title = 'Workspace MCP is in READ-ONLY mode (writes & shell disabled). Click to switch to FULL ACCESS.';
+        } else {
+          btn.className = 'btn-mode btn-fullaccess';
+          txt.textContent = 'FULL ACCESS';
+          btn.title = 'Workspace MCP has FULL ACCESS (read/write/shell). Click to switch to READ-ONLY mode.';
+        }
+      }
+
       function renderRemoteMcp(m) {
         if (!m) return;
         const running = !!m.running;
@@ -1220,9 +1405,11 @@
 
         $('mcpStartBtn').disabled = running;
         $('mcpStopBtn').disabled = !running;
+        renderReadOnlyButton(!!m.readOnly);
 
         $('mcpSecretUrl').textContent = m.secretPathUrl || '-';
         $('mcpEndpointUrl').textContent = m.endpointUrl || '-';
+        $('mcpOauthDiscoveryUrl').textContent = m.oauthDiscoveryUrl || '-';
         $('mcpCloudflaredCmd').textContent = m.cloudflaredCmd || '-';
 
         const tun = m.tunnel || {};
@@ -1352,17 +1539,166 @@
         tbody.innerHTML = rows.join('');
       }
 
+      function renderProjects(inv) {
+        const list = inv && Array.isArray(inv.projects) ? inv.projects : [];
+        $('projectsCountTag').textContent = String(list.length);
+        const tbody = $('projectsTbody');
+        if (!list.length) {
+          tbody.innerHTML = '<tr><td colspan="5" class="empty-row">No projects registered yet</td></tr>';
+          return;
+        }
+        tbody.innerHTML = list.map((p) => {
+          const activeBadge = p.active ? ' <span class="badge badge-done">active</span>' : '';
+          const branchCell = p.gitBranch
+            ? `<span class="badge badge-branch">${esc(p.gitBranch)}</span>`
+            : '<span style="color:var(--text-dim)">-</span>';
+          const existsBadge = p.exists
+            ? '<span class="badge badge-done">exists</span>'
+            : '<span class="badge badge-failed">missing</span>';
+          const activateBtn = p.active
+            ? '<button type="button" class="btn-sm" disabled>Active</button>'
+            : `<button type="button" class="btn-primary btn-sm" data-activate-project="${esc(p.name)}">Activate</button>`;
+          return `
+            <tr>
+              <td class="mono-cell"><strong>${esc(p.name)}</strong>${activeBadge}</td>
+              <td>${branchCell}</td>
+              <td class="mono-cell"><span class="truncate" style="max-width:360px;" title="${esc(p.path)}">${esc(p.path)}</span></td>
+              <td>${existsBadge}</td>
+              <td style="white-space:nowrap; display:flex; gap:6px;">
+                ${activateBtn}
+                <button type="button" class="btn-danger btn-sm" data-remove-project="${esc(p.name)}">Remove</button>
+              </td>
+            </tr>
+          `;
+        }).join('');
+      }
+
+      function auditToolClass(tool) {
+        const t = String(tool || '');
+        if (t === 'write_file' || t === 'edit_file') return 'badge-tool-write';
+        if (t === 'run_command') return 'badge-tool-exec';
+        return 'badge-tool-read';
+      }
+
+      function auditStatusMeta(entry) {
+        if (entry && entry.ok) return { label: 'OK', cls: 'badge-ok' };
+        const code = String((entry && entry.errorCode) || '').toUpperCase();
+        if (code === 'READ_ONLY_MODE' || code === 'READ_ONLY') {
+          return { label: 'READ_ONLY', cls: 'badge-readonly' };
+        }
+        if (code && /BLOCK|FORBIDDEN|ESCAPE|SANDBOX|DENIED|OUTSIDE|LOCK/.test(code)) {
+          return { label: 'BLOCKED', cls: 'badge-readonly' };
+        }
+        return { label: 'ERR', cls: 'badge-err' };
+      }
+
+      function renderDiffHtml(diffText) {
+        const lines = String(diffText || '').split(/\r?\n/);
+        return '<div class="diff-view">' + lines.map((line) => {
+          let cls = 'diff-ctx';
+          if (line.startsWith('---') || line.startsWith('+++') || line.startsWith('@@')) {
+            cls = 'diff-meta';
+          } else if (line.startsWith('+')) {
+            cls = 'diff-add';
+          } else if (line.startsWith('-')) {
+            cls = 'diff-del';
+          }
+          return `<span class="diff-line ${cls}">${esc(line || ' ')}</span>`;
+        }).join('') + '</div>';
+      }
+
+      function auditRowKey(entry, idx) {
+        return (entry && entry.id) ? String(entry.id) : `${entry && entry.ts ? entry.ts : '0'}-${idx}`;
+      }
+
+      function renderAuditLog(entries) {
+        const list = Array.isArray(entries) ? entries : [];
+        lastAuditEntries = list;
+        $('auditCountTag').textContent = String(list.length);
+        const tbody = $('auditTbody');
+        if (!list.length) {
+          tbody.innerHTML = '<tr><td colspan="6" class="empty-row">No Workspace MCP tool calls recorded yet</td></tr>';
+          return;
+        }
+        const rows = [];
+        list.forEach((entry, idx) => {
+          const key = auditRowKey(entry, idx);
+          const isExpanded = expandedAudits.has(key);
+          const st = auditStatusMeta(entry);
+          const dur = entry.durationMs != null ? `${entry.durationMs} ms` : '-';
+          const ws = entry.workspace || '';
+          const wsShort = ws ? ws.split(/[\\/]/).filter(Boolean).slice(-1)[0] || ws : '-';
+          const projCell = (entry.project ? `<span class="badge badge-branch">${esc(entry.project)}</span> ` : '')
+            + `<span class="mono-cell truncate" style="max-width:170px;" title="${esc(ws)}">${esc(wsShort)}</span>`;
+          const summaryText = entry.argsSummary || entry.errorMessage || '-';
+          const diffTag = entry.diffPreview ? ' <span class="badge badge-diff">diff</span>' : '';
+          rows.push(`
+            <tr data-toggle-audit="${esc(key)}" style="cursor:pointer;">
+              <td class="mono-cell" style="white-space:nowrap;">${isExpanded ? '▾ ' : '▸ '}${esc(fmtTime(entry.ts))}</td>
+              <td><span class="badge ${auditToolClass(entry.tool)}">${esc(entry.tool || 'unknown')}</span></td>
+              <td><span class="badge ${st.cls}">${esc(st.label)}</span></td>
+              <td class="mono-cell">${esc(dur)}</td>
+              <td>${projCell}</td>
+              <td><span class="truncate mono-cell" style="max-width:280px;" title="${esc(summaryText)}">${esc(summaryText)}</span>${diffTag}</td>
+            </tr>
+          `);
+          if (isExpanded) {
+            const errBits = [];
+            if (entry.exitCode !== null && entry.exitCode !== undefined) errBits.push('exitCode=' + entry.exitCode);
+            if (entry.errorCode) errBits.push('errorCode=' + entry.errorCode);
+            if (entry.errorMessage) errBits.push('errorMessage=' + entry.errorMessage);
+            const errBlock = errBits.length ? errBits.join('\n') : '(none)';
+            rows.push(`
+              <tr class="detail-row">
+                <td colspan="6">
+                  <div style="margin-bottom:8px; font-size:12px; color:var(--text-muted); font-family:var(--mono);">
+                    id=${esc(entry.id || '-')} · mode=${entry.readOnly ? 'READ-ONLY' : 'FULL ACCESS'} · workspace=${esc(entry.workspace || '-')}
+                    ${entry.project ? ' · project=' + esc(entry.project) : ''}
+                  </div>
+                  <div class="detail-grid">
+                    <div>
+                      <div class="detail-block-title">Arguments Summary</div>
+                      <pre class="code-pre" style="margin-top:0; max-height:180px;">${esc(entry.argsSummary || '(none)')}</pre>
+                    </div>
+                    <div>
+                      <div class="detail-block-title" style="${entry.ok ? '' : 'color:var(--red)'}">Exit Code / Error</div>
+                      <pre class="code-pre" style="margin-top:0; max-height:180px; ${entry.ok ? '' : 'border-color:rgba(248,113,113,0.4);'}">${esc(errBlock)}</pre>
+                    </div>
+                  </div>
+                  ${entry.diffPreview ? `
+                    <div style="margin-top:10px;">
+                      <div class="detail-block-title">Diff Preview</div>
+                      ${renderDiffHtml(entry.diffPreview)}
+                    </div>
+                  ` : ''}
+                </td>
+              </tr>
+            `);
+          }
+        });
+        tbody.innerHTML = rows.join('');
+      }
+
       async function refreshAll({ forceConfig = false } = {}) {
-        const [stRes, cfgRes, mcpRes, wkRes, tkRes] = await Promise.all([
+        const [stRes, cfgRes, mcpRes, projRes, auditRes, wkRes, tkRes] = await Promise.all([
           api('GET', '/status'),
           api('GET', '/config'),
           api('GET', '/remote-mcp/status'),
+          api('GET', '/projects'),
+          api('GET', '/remote-mcp/audit?limit=50'),
           api('GET', '/workers'),
           api('GET', '/tasks?limit=30'),
         ]);
         if (stRes.ok) renderStatus(stRes.json.data);
-        if (cfgRes.ok) populateConfigForm(cfgRes.json.data, forceConfig || !configLoadedOnce);
+        if (cfgRes.ok) {
+          populateConfigForm(cfgRes.json.data, forceConfig || !configLoadedOnce);
+          if (!mcpRes.ok && typeof cfgRes.json.data.remoteMcpReadOnly === 'boolean') {
+            renderReadOnlyButton(cfgRes.json.data.remoteMcpReadOnly);
+          }
+        }
         if (mcpRes.ok) renderRemoteMcp(mcpRes.json.data);
+        if (projRes.ok) renderProjects(projRes.json.data);
+        if (auditRes.ok) renderAuditLog(auditRes.json.data.entries);
         if (wkRes.ok) renderWorkers(wkRes.json.data.workers);
         if (tkRes.ok) renderTasks(tkRes.json.data.tasks);
       }
@@ -1452,6 +1788,132 @@
         } finally {
           btn.disabled = false;
         }
+      });
+
+      // Workspace MCP Read-Only / Full Access Toggle
+      $('mcpReadOnlyBtn').addEventListener('click', async () => {
+        const btn = $('mcpReadOnlyBtn');
+        const nextVal = !currentReadOnly;
+        btn.disabled = true;
+        try {
+          const r = await api('POST', '/config', { remoteMcpReadOnly: nextVal });
+          if (r.ok) {
+            renderReadOnlyButton(r.json.data && r.json.data.remoteMcpReadOnly);
+            showToast(
+              nextVal ? 'Workspace MCP set to READ-ONLY (writes & shell disabled)' : 'Workspace MCP set to FULL ACCESS',
+              'ok'
+            );
+            await refreshAll();
+          } else {
+            const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+            showToast('Mode toggle failed: ' + errMsg, 'err');
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      // Project Inventory: Add / Activate / Remove
+      $('addProjectForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const name = $('projNameInput').value.trim();
+        const projPath = $('projPathInput').value.trim();
+        const msg = $('projectMsg');
+        if (!name || !projPath) {
+          msg.textContent = 'Project name and path are required';
+          msg.className = 'inline-msg err';
+          return;
+        }
+        const btn = $('addProjectBtn');
+        btn.disabled = true;
+        msg.textContent = 'Adding...';
+        msg.className = 'inline-msg';
+        try {
+          const r = await api('POST', '/projects', { name, path: projPath });
+          if (r.ok) {
+            $('projNameInput').value = '';
+            $('projPathInput').value = '';
+            msg.textContent = 'Registered ' + name;
+            msg.className = 'inline-msg ok';
+            showToast('Project registered: ' + name, 'ok');
+            await refreshAll();
+          } else {
+            const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+            msg.textContent = errMsg;
+            msg.className = 'inline-msg err';
+            showToast('Add project failed: ' + errMsg, 'err');
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      $('projectsTbody').addEventListener('click', async (e) => {
+        const actBtn = e.target.closest('[data-activate-project]');
+        if (actBtn) {
+          const name = actBtn.getAttribute('data-activate-project');
+          actBtn.disabled = true;
+          try {
+            const r = await api('POST', '/projects/' + encodeURIComponent(name) + '/activate', {});
+            if (r.ok) {
+              showToast('Activated workspace: ' + name, 'ok');
+              await refreshAll({ forceConfig: true });
+            } else {
+              const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+              showToast('Activate failed: ' + errMsg, 'err');
+              await refreshAll();
+            }
+          } finally {
+            actBtn.disabled = false;
+          }
+          return;
+        }
+
+        const rmBtn = e.target.closest('[data-remove-project]');
+        if (rmBtn) {
+          const name = rmBtn.getAttribute('data-remove-project');
+          rmBtn.disabled = true;
+          try {
+            const r = await api('DELETE', '/projects/' + encodeURIComponent(name));
+            if (r.ok) {
+              showToast('Removed project: ' + name, 'ok');
+              await refreshAll();
+            } else {
+              const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+              showToast('Remove failed: ' + errMsg, 'err');
+            }
+          } finally {
+            rmBtn.disabled = false;
+          }
+        }
+      });
+
+      // Live Audit Log: Clear & Row Expand
+      $('clearAuditBtn').addEventListener('click', async () => {
+        const btn = $('clearAuditBtn');
+        btn.disabled = true;
+        try {
+          const r = await api('POST', '/remote-mcp/audit/clear', {});
+          if (r.ok) {
+            expandedAudits.clear();
+            renderAuditLog([]);
+            showToast('Audit log cleared', 'ok');
+          } else {
+            const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+            showToast('Clear audit failed: ' + errMsg, 'err');
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      $('auditTbody').addEventListener('click', (e) => {
+        const row = e.target.closest('[data-toggle-audit]');
+        if (!row) return;
+        const key = row.getAttribute('data-toggle-audit');
+        if (expandedAudits.has(key)) expandedAudits.delete(key);
+        else expandedAudits.add(key);
+        renderAuditLog(lastAuditEntries);
       });
 
       // Workspace MCP Start / Stop

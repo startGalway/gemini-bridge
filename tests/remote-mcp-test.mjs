@@ -1,4 +1,4 @@
-// Remote Workspace MCP & Relay Web UI integration test (v0.4.0).
+// Remote Workspace MCP & Relay Web UI integration test (v0.5.0).
 // Runs the real relay on isolated port 18767 and spawns the built-in Streamable HTTP
 // Workspace MCP server on isolated port 18768 using temporary GB_STATE_DIR, workspace,
 // and worktree directories (never touches live port 8765).
@@ -148,7 +148,7 @@ try {
   const statusAfterCfg = await (await fetch(RELAY_BASE + '/status')).json();
   check(
     statusAfterCfg.ok === true &&
-    statusAfterCfg.data.version === '0.4.0' &&
+    statusAfterCfg.data.version === '0.5.0' &&
     statusAfterCfg.data.defaultPromptPrefix === '@workspace' &&
     statusAfterCfg.data.dailyLimit === 77 &&
     statusAfterCfg.data.minIntervalMs === 1200 &&
@@ -195,7 +195,7 @@ try {
   check(
     healthRes.status === 200 &&
     healthJson.ok === true &&
-    healthJson.version === '0.4.0' &&
+    healthJson.version === '0.5.0' &&
     healthJson.authEnabled === true &&
     samePath(healthJson.activeWorkspace, WORKSPACE_DIR) &&
     !healthText.includes(rm.token),
@@ -233,7 +233,7 @@ try {
   // 5. Authorized initialize & tools/list on BOTH Bearer /mcp AND secret path
   // =========================================================================
   const authHeaders = { Authorization: 'Bearer ' + rm.token };
-  const expectedToolNames = ['list_dir', 'search_files', 'read_file', 'write_file', 'edit_file', 'run_command'];
+  const expectedToolNames = ['list_dir', 'search_files', 'read_file', 'write_file', 'edit_file', 'run_command', 'list_projects'];
 
   // 5a. Bearer token endpoint
   const initBearer = await rpcPost(rm.endpointUrl, {
@@ -271,8 +271,8 @@ try {
   check(
     listBearer.status === 200 &&
     expectedToolNames.every((n) => bearerTools.includes(n)) &&
-    bearerTools.length === 6,
-    'Bearer POST /mcp tools/list returns all 6 workspace tools',
+    bearerTools.length === 7,
+    'Bearer POST /mcp tools/list returns all 7 workspace tools',
     bearerTools,
   );
 
@@ -305,8 +305,8 @@ try {
   check(
     listSecret.status === 200 &&
     expectedToolNames.every((n) => secretTools.includes(n)) &&
-    secretTools.length === 6,
-    'Secret path POST /s/<token>/mcp tools/list returns all 6 workspace tools',
+    secretTools.length === 7,
+    'Secret path POST /s/<token>/mcp tools/list returns all 7 workspace tools',
     secretTools,
   );
 

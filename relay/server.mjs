@@ -8,10 +8,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { MiniWebSocket, acceptKey } from './ws.mjs';
-import { TaskStore, STATE_DIR, ROOT } from './task-store.mjs';
+import { TaskStore, STATE_DIR, ROOT, AUDIT_LOG_FILE } from './task-store.mjs';
 import { TunnelManager, normalizePublicUrl } from './tunnel.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -19,7 +19,7 @@ const UI_HTML_PATH = path.join(__dirname, 'ui.html');
 const REMOTE_MCP_SCRIPT = path.join(ROOT, 'remote-mcp', 'server.mjs');
 const REMOTE_TOKEN_FILE = path.join(STATE_DIR, 'remote-mcp.json');
 
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 const HOST = process.env.GB_HOST || '127.0.0.1';
 const PORT = Number(process.env.GB_PORT || 8765);
 const TOKEN = process.env.GB_TOKEN || '';
@@ -113,6 +113,7 @@ function encodeAttachmentsForExt(metaList) {
 }
 const DEFAULT_TASK_TIMEOUT_MS = 600000;
 const MAX_QUEUE = 20;
+const MAX_PROJECTS = 50;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const HEARTBEAT_MS = 15000;
 
@@ -123,6 +124,159 @@ function parseEnvNumber(name) {
   if (raw === undefined || String(raw).trim() === '') return undefined;
   const n = Number(raw);
   return Number.isFinite(n) ? n : undefined;
+}
+
+function normalizePathKey(p) {
+  if (typeof p !== 'string' || !p.trim()) return '';
+  const resolved = path.resolve(p.trim());
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function samePath(a, b) {
+  const na = normalizePathKey(a);
+  const nb = normalizePathKey(b);
+  return !!(na && nb && na === nb);
+}
+
+function validateProjectEntry(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: { code: 'INVALID_PROJECT', message: '项目项必须是 JSON 对象' } };
+  }
+  if (typeof raw.name !== 'string') {
+    return { ok: false, error: { code: 'INVALID_PROJECT', message: 'name 必须是字符串' } };
+  }
+  const name = raw.name.trim();
+  if (!name || name.length > 64 || /[\r\n\0]/.test(name)) {
+    return { ok: false, error: { code: 'INVALID_PROJECT', message: 'name 长度必须在 1..64 字符之间且不能包含控制字符' } };
+  }
+  if (typeof raw.path !== 'string') {
+    return { ok: false, error: { code: 'INVALID_PROJECT', message: 'path 必须是字符串' } };
+  }
+  const rawPath = raw.path.trim();
+  if (!rawPath || rawPath.length > 2000) {
+    return { ok: false, error: { code: 'INVALID_PROJECT', message: 'path 不能为空且长度不能超过 2000 字符' } };
+  }
+  return { ok: true, project: { name, path: path.resolve(rawPath) } };
+}
+
+function normalizePersistedProjects(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const checked = validateProjectEntry(item);
+    if (!checked.ok) continue;
+    if (seen.has(checked.project.name)) continue;
+    seen.add(checked.project.name);
+    out.push(checked.project);
+    if (out.length >= MAX_PROJECTS) break;
+  }
+  return out;
+}
+
+function validateWorkspaceProjects(raw) {
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: { code: 'INVALID_CONFIG', message: 'workspaceProjects 必须是数组' } };
+  }
+  if (raw.length > MAX_PROJECTS) {
+    return { ok: false, error: { code: 'INVALID_CONFIG', message: `workspaceProjects 最多支持 ${MAX_PROJECTS} 个项目` } };
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const checked = validateProjectEntry(item);
+    if (!checked.ok) {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: checked.error.message } };
+    }
+    if (seen.has(checked.project.name)) {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: `workspaceProjects 包含重复项目名: ${checked.project.name}` } };
+    }
+    seen.add(checked.project.name);
+    out.push(checked.project);
+  }
+  return { ok: true, projects: out };
+}
+
+function getGitBranch(dir) {
+  return new Promise((resolve) => {
+    if (!dir || typeof dir !== 'string') {
+      resolve(null);
+      return;
+    }
+    try {
+      if (!fs.existsSync(dir)) {
+        resolve(null);
+        return;
+      }
+    } catch (_) {
+      resolve(null);
+      return;
+    }
+    execFile('git', ['-C', dir, 'rev-parse', '--abbrev-ref', 'HEAD'], { timeout: 1500, windowsHide: true }, (err, stdout) => {
+      if (err || !stdout) {
+        resolve(null);
+        return;
+      }
+      const branch = String(stdout).trim();
+      resolve(branch || null);
+    });
+  });
+}
+
+async function enrichProject(p, activeWorkspace) {
+  let exists = false;
+  try {
+    exists = fs.existsSync(p.path) && fs.statSync(p.path).isDirectory();
+  } catch (_) {
+    exists = false;
+  }
+  const gitBranch = exists ? await getGitBranch(p.path) : null;
+  return {
+    name: p.name,
+    path: p.path,
+    exists,
+    gitBranch,
+    active: samePath(p.path, activeWorkspace),
+  };
+}
+
+async function buildProjectInventory() {
+  const activeWorkspace = settings.workspaceDir || process.cwd();
+  const projects = await Promise.all(
+    settings.workspaceProjects.map((p) => enrichProject(p, activeWorkspace))
+  );
+  return {
+    activeWorkspace,
+    activeWorktree: taskStore.getActiveWorktree(),
+    projects,
+  };
+}
+
+function readAuditLog(limit = 50) {
+  try {
+    if (!fs.existsSync(AUDIT_LOG_FILE)) return [];
+    const raw = fs.readFileSync(AUDIT_LOG_FILE, 'utf8');
+    if (!raw.trim()) return [];
+    const lines = raw.split(/\r?\n/);
+    const entries = [];
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object') entries.push(parsed);
+      } catch (_) { /* skip malformed line */ }
+    }
+    entries.reverse();
+    return entries.slice(0, limit);
+  } catch (_) {
+    return [];
+  }
+}
+
+function clearAuditLog() {
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  fs.writeFileSync(AUDIT_LOG_FILE, '', 'utf8');
 }
 
 function initSettings() {
@@ -142,6 +296,9 @@ function initSettings() {
     : undefined;
   const envTunnelPublicUrl = process.env.GB_TUNNEL_PUBLIC_URL !== undefined
     ? normalizePublicUrl(String(process.env.GB_TUNNEL_PUBLIC_URL))
+    : undefined;
+  const envRemoteReadOnly = (process.env.GB_REMOTE_READONLY !== undefined && String(process.env.GB_REMOTE_READONLY).trim() !== '')
+    ? String(process.env.GB_REMOTE_READONLY).trim() === '1'
     : undefined;
 
   const pMin = Number(persisted.minIntervalMs);
@@ -170,6 +327,10 @@ function initSettings() {
     remoteMcpPort: (envRemotePort !== undefined && Number.isInteger(envRemotePort) && envRemotePort >= 1 && envRemotePort <= 65535)
       ? envRemotePort
       : (Number.isInteger(pPort) && pPort >= 1 && pPort <= 65535 ? pPort : 8766),
+    remoteMcpReadOnly: envRemoteReadOnly !== undefined
+      ? envRemoteReadOnly
+      : (typeof persisted.remoteMcpReadOnly === 'boolean' ? persisted.remoteMcpReadOnly : false),
+    workspaceProjects: normalizePersistedProjects(persisted.workspaceProjects),
     tunnelToken: envTunnelToken !== undefined
       ? envTunnelToken
       : (typeof persisted.tunnelToken === 'string' ? persisted.tunnelToken.trim() : ''),
@@ -180,6 +341,9 @@ function initSettings() {
 }
 
 const settings = initSettings();
+if (process.env.GB_REMOTE_READONLY !== undefined && String(process.env.GB_REMOTE_READONLY).trim() !== '') {
+  taskStore.updateSettings(settings);
+}
 
 function publicSettings() {
   return {
@@ -189,6 +353,8 @@ function publicSettings() {
     dailyLimit: settings.dailyLimit,
     workspaceDir: settings.workspaceDir,
     remoteMcpPort: settings.remoteMcpPort,
+    remoteMcpReadOnly: !!settings.remoteMcpReadOnly,
+    workspaceProjects: settings.workspaceProjects.map((p) => ({ name: p.name, path: p.path })),
     hasTunnelToken: !!settings.tunnelToken,
     tunnelPublicUrl: settings.tunnelPublicUrl || '',
   };
@@ -252,6 +418,21 @@ function applyConfigPatch(body) {
       return { ok: false, error: { code: 'INVALID_CONFIG', message: 'remoteMcpPort 必须是 1..65535 的整数' } };
     }
     next.remoteMcpPort = n;
+  }
+
+  if ('remoteMcpReadOnly' in body) {
+    if (typeof body.remoteMcpReadOnly !== 'boolean') {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'remoteMcpReadOnly 必须是布尔值' } };
+    }
+    next.remoteMcpReadOnly = body.remoteMcpReadOnly;
+  }
+
+  if ('workspaceProjects' in body) {
+    const checked = validateWorkspaceProjects(body.workspaceProjects);
+    if (!checked.ok) {
+      return { ok: false, error: checked.error };
+    }
+    next.workspaceProjects = checked.projects;
   }
 
   if ('tunnelToken' in body) {
@@ -358,6 +539,12 @@ function getRemoteMcpStatus() {
   const token = loadOrCreateRemoteToken();
   const workspaceDir = settings.workspaceDir || process.cwd();
   const activeWorktree = taskStore.getActiveWorktree();
+  const tunnel = tunnelManager.getStatus({
+    mcpToken: token,
+    tunnelToken: settings.tunnelToken,
+    tunnelPublicUrl: settings.tunnelPublicUrl,
+  });
+  const oauthBase = tunnel.publicBaseUrl || `http://${host}:${port}`;
   return {
     running,
     pid: running && remoteMcp.proc ? remoteMcp.proc.pid : null,
@@ -368,14 +555,13 @@ function getRemoteMcpStatus() {
     token,
     workspaceDir,
     activeWorktree,
+    readOnly: !!settings.remoteMcpReadOnly,
+    oauthSupported: true,
+    oauthDiscoveryUrl: `${oauthBase}/.well-known/oauth-protected-resource`,
     cloudflaredCmd: settings.tunnelToken
       ? 'cloudflared tunnel run --token <YOUR_TUNNEL_TOKEN>'
       : `cloudflared tunnel --url http://${host}:${port}`,
-    tunnel: tunnelManager.getStatus({
-      mcpToken: token,
-      tunnelToken: settings.tunnelToken,
-      tunnelPublicUrl: settings.tunnelPublicUrl,
-    }),
+    tunnel,
   };
 }
 
@@ -467,6 +653,8 @@ async function startRemoteMcp() {
       GB_STATE_DIR: STATE_DIR,
       GB_WORKSPACE_DIR: workspaceDir,
     };
+    // Let state.json settings.remoteMcpReadOnly be the live source of truth so UI/API toggles take effect immediately.
+    delete childEnv.GB_REMOTE_READONLY;
 
     remoteMcp.lastExitCode = null;
     remoteMcp.lastError = null;
@@ -1002,6 +1190,7 @@ const server = http.createServer(async (req, res) => {
           workspaceDir: settings.workspaceDir || process.cwd(),
           remoteMcpPort: settings.remoteMcpPort,
           remoteMcpRunning: isRemoteMcpRunning(),
+          remoteMcpReadOnly: !!settings.remoteMcpReadOnly,
           supportedProviders: SUPPORTED_PROVIDERS,
           tokenRequired: !!TOKEN,
         },
@@ -1072,6 +1261,83 @@ const server = http.createServer(async (req, res) => {
       try { await readJson(req); } catch (_) { /* body optional */ }
       await tunnelManager.stop();
       sendJson(res, 200, { ok: true, data: getRemoteMcpStatus() });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/remote-mcp/audit') {
+      const limitParam = url.searchParams.get('limit');
+      const parsedLimit = limitParam != null && limitParam !== '' ? Number(limitParam) : 50;
+      const limit = clamp(Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.floor(parsedLimit) : 50, 1, 200);
+      sendJson(res, 200, { ok: true, data: { entries: readAuditLog(limit) } });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/remote-mcp/audit/clear') {
+      try { await readJson(req); } catch (_) { /* body optional */ }
+      clearAuditLog();
+      sendJson(res, 200, { ok: true, data: { cleared: true } });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/projects') {
+      const inventory = await buildProjectInventory();
+      sendJson(res, 200, { ok: true, data: inventory });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/projects') {
+      let body;
+      try { body = await readJson(req); } catch (e) { sendJson(res, 400, { ok: false, error: { code: 'BAD_REQUEST', message: String((e && e.message) || e) } }); return; }
+      const checked = validateProjectEntry(body);
+      if (!checked.ok) {
+        sendJson(res, 400, { ok: false, error: checked.error });
+        return;
+      }
+      const idx = settings.workspaceProjects.findIndex((p) => p.name === checked.project.name);
+      if (idx === -1 && settings.workspaceProjects.length >= MAX_PROJECTS) {
+        sendJson(res, 400, { ok: false, error: { code: 'TOO_MANY_PROJECTS', message: `最多只能注册 ${MAX_PROJECTS} 个项目` } });
+        return;
+      }
+      if (idx >= 0) {
+        settings.workspaceProjects[idx] = checked.project;
+      } else {
+        settings.workspaceProjects.push(checked.project);
+      }
+      taskStore.updateSettings(settings);
+      const inventory = await buildProjectInventory();
+      const project = inventory.projects.find((p) => p.name === checked.project.name) || checked.project;
+      sendJson(res, 200, { ok: true, data: { project, projects: inventory.projects } });
+      return;
+    }
+
+    const activateProjectMatch = req.method === 'POST' ? pathname.match(/^\/projects\/([^/]+)\/activate$/) : null;
+    if (activateProjectMatch) {
+      try { await readJson(req); } catch (_) { /* body optional */ }
+      const name = decodeURIComponent(activateProjectMatch[1]);
+      const found = settings.workspaceProjects.find((p) => p.name === name);
+      if (!found) {
+        sendJson(res, 404, { ok: false, error: { code: 'PROJECT_NOT_FOUND', message: '项目不存在: ' + name } });
+        return;
+      }
+      settings.workspaceDir = found.path;
+      taskStore.updateSettings(settings);
+      const project = await enrichProject(found, settings.workspaceDir);
+      sendJson(res, 200, { ok: true, data: { activeWorkspace: settings.workspaceDir, project } });
+      return;
+    }
+
+    const deleteProjectMatch = req.method === 'DELETE' ? pathname.match(/^\/projects\/([^/]+)$/) : null;
+    if (deleteProjectMatch) {
+      const name = decodeURIComponent(deleteProjectMatch[1]);
+      const idx = settings.workspaceProjects.findIndex((p) => p.name === name);
+      if (idx === -1) {
+        sendJson(res, 404, { ok: false, error: { code: 'PROJECT_NOT_FOUND', message: '项目不存在: ' + name } });
+        return;
+      }
+      const [removed] = settings.workspaceProjects.splice(idx, 1);
+      taskStore.updateSettings(settings);
+      const inventory = await buildProjectInventory();
+      sendJson(res, 200, { ok: true, data: { removed, projects: inventory.projects } });
       return;
     }
 
@@ -1267,10 +1533,10 @@ server.on('error', (e) => {
 server.listen(PORT, HOST, () => {
   console.log('Gemini Bridge relay v' + VERSION);
   console.log('  Web UI   : http://' + HOST + ':' + PORT + '/');
-  console.log('  HTTP API : http://' + HOST + ':' + PORT + '  (GET /status, GET|POST /config, POST /remote-mcp/start|stop, POST /tasks, POST /ask, POST /probe)');
+  console.log('  HTTP API : http://' + HOST + ':' + PORT + '  (GET /status, GET|POST /config, GET|POST|DELETE /projects, GET /remote-mcp/audit, POST /remote-mcp/start|stop, POST /tasks, POST /ask, POST /probe)');
   console.log('  Extension: ws://' + HOST + ':' + PORT + '/ws');
   console.log('  Pacing   : ask interval ' + settings.minIntervalMs + 'ms + random 0..' + settings.jitterMs + 'ms, daily limit ' + (settings.dailyLimit > 0 ? settings.dailyLimit : 'unlimited'));
-  console.log('  Workspace: ' + settings.workspaceDir + ' (remote-mcp port ' + settings.remoteMcpPort + ')');
+  console.log('  Workspace: ' + settings.workspaceDir + ' (remote-mcp port ' + settings.remoteMcpPort + ', mode ' + (settings.remoteMcpReadOnly ? 'READ-ONLY' : 'FULL ACCESS') + ')');
   console.log('  Token    : ' + (TOKEN ? 'required (GB_TOKEN)' : 'not set (loopback only)'));
   console.log('等待浏览器扩展连接…（在 Edge 的 edge://extensions 或 Chrome 的 chrome://extensions 加载 extension 目录后会自动连上）');
 });

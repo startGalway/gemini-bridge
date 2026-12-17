@@ -15,7 +15,7 @@ const execFileAsync = promisify(execFile);
 const PROTOCOL_VERSION = '2024-11-05';
 const SERVER_INFO = {
   name: 'gemini-bridge-worker',
-  version: '0.4.0',
+  version: '0.5.0',
 };
 
 const RELAY_URL = (

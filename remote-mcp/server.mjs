@@ -1,24 +1,27 @@
 #!/usr/bin/env node
-// Gemini Bridge - Zero-dependency Streamable HTTP Workspace MCP Server (v0.4.0).
+// Gemini Bridge - Zero-dependency Streamable HTTP Workspace MCP Server (v0.5.0).
 // Allows Gemini Web and ChatGPT Web (via Custom MCP Connector + HTTPS tunnel)
-// to safely read/edit files and run commands inside the local workspace or
-// dynamically locked active task git worktree.
+// to safely read/edit files and run commands inside the local workspace,
+// registered multi-project inventory, or dynamically locked active task git worktree,
+// with built-in OAuth 2.0 (PKCE), Read-Only safety mode, and real-time audit logging.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createOAuthManager, getRequestOrigin } from './oauth.mjs';
 import {
   WORKSPACE_TOOLS,
   executeWorkspaceTool,
   resolveActiveWorkspace,
+  resolveReadOnlyMode,
   resolveSafePath,
 } from './tools.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(__dirname, '..');
-export const VERSION = '0.4.0';
+export const VERSION = '0.5.0';
 export const PROTOCOL_VERSION = '2024-11-05';
 export const SERVER_INFO = {
   name: 'gemini-bridge-workspace-mcp',
@@ -33,7 +36,7 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, Mcp-Session-Id',
-  'Access-Control-Expose-Headers': 'Mcp-Session-Id',
+  'Access-Control-Expose-Headers': 'Mcp-Session-Id, WWW-Authenticate',
 };
 
 function defaultStateDir() {
@@ -182,6 +185,7 @@ export function createRemoteMcpServer(options = {}) {
     ? Boolean(options.noAuth)
     : process.env.GB_REMOTE_NO_AUTH === '1';
   const authEnabled = !noAuth;
+  const forceReadOnly = Boolean(options.readOnly === true);
 
   let token = '';
   if (authEnabled) {
@@ -193,6 +197,14 @@ export function createRemoteMcpServer(options = {}) {
       token = loadOrCreateRemoteToken(stateDir);
     }
   }
+
+  let activePort = configuredPort;
+  const oauth = createOAuthManager({
+    stateDir,
+    host,
+    getPort: () => activePort,
+    corsHeaders: CORS_HEADERS,
+  });
 
   const sessions = new Map(); // sessionId -> { createdAt }
 
@@ -212,7 +224,10 @@ export function createRemoteMcpServer(options = {}) {
       return safeTokenEqual(pathToken, token);
     }
     const bearer = extractBearerToken(req);
-    if (bearer && safeTokenEqual(bearer, token)) return true;
+    if (bearer) {
+      if (safeTokenEqual(bearer, token)) return true;
+      if (oauth.verifyAccessToken(bearer)) return true;
+    }
     const queryToken = urlObj.searchParams.get('token') || '';
     if (queryToken && safeTokenEqual(queryToken, token)) return true;
     return false;
@@ -308,6 +323,7 @@ export function createRemoteMcpServer(options = {}) {
         const { result } = await executeWorkspaceTool(toolName, params.arguments, {
           stateDir,
           fallbackWorkspaceDir,
+          forceReadOnly,
         });
         return {
           statusCode: 200,
@@ -378,17 +394,25 @@ export function createRemoteMcpServer(options = {}) {
         return;
       }
       const ws = resolveActiveWorkspace({ stateDir, fallbackWorkspaceDir });
+      const readOnly = resolveReadOnlyMode({ stateDir, forceReadOnly });
       writeJson(res, 200, {
         ok: true,
         version: VERSION,
         activeWorkspace: ws.root,
         activeWorktree: ws.activeWorktree,
         authEnabled,
+        readOnly,
+        oauthSupported: true,
       }, { 'Access-Control-Allow-Origin': '*' });
       return;
     }
 
-    // 2. Match MCP endpoints: /mcp or /s/:token/mcp
+    // 2. OAuth 2.0 discovery & protocol endpoints (RFC 9728 / RFC 8414 / RFC 7591 / PKCE)
+    if (await oauth.handleRequest(req, res, urlObj)) {
+      return;
+    }
+
+    // 3. Match MCP endpoints: /mcp or /s/:token/mcp
     let routeType = null;
     let pathToken = '';
     if (pathname === '/mcp' || pathname === '/mcp/') {
@@ -418,6 +442,7 @@ export function createRemoteMcpServer(options = {}) {
 
     // Authenticate all non-OPTIONS MCP requests
     if (!isAuthorized(req, urlObj, routeType, pathToken)) {
+      const origin = getRequestOrigin(req, host, activePort);
       writeJson(
         res,
         401,
@@ -425,7 +450,10 @@ export function createRemoteMcpServer(options = {}) {
           ok: false,
           error: { code: 'UNAUTHORIZED', message: 'Invalid or missing remote MCP token' },
         },
-        CORS_HEADERS
+        {
+          ...CORS_HEADERS,
+          'WWW-Authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
+        }
       );
       return;
     }
@@ -570,9 +598,11 @@ export function createRemoteMcpServer(options = {}) {
           server.removeListener('error', onError);
           const addr = server.address();
           const actualPort = (addr && typeof addr === 'object') ? addr.port : configuredPort;
+          activePort = actualPort;
           handle.port = actualPort;
           const baseUrl = `http://${host}:${actualPort}`;
           const ws = resolveActiveWorkspace({ stateDir, fallbackWorkspaceDir });
+          const readOnly = resolveReadOnlyMode({ stateDir, forceReadOnly });
           resolve({
             host,
             port: actualPort,
@@ -580,7 +610,9 @@ export function createRemoteMcpServer(options = {}) {
             healthUrl: `${baseUrl}/health`,
             endpointUrl: `${baseUrl}/mcp`,
             secretPathUrl: authEnabled ? `${baseUrl}/s/${token}/mcp` : `${baseUrl}/mcp`,
+            oauthDiscoveryUrl: `${baseUrl}/.well-known/oauth-protected-resource`,
             authEnabled,
+            readOnly,
             token: authEnabled ? token : null,
             workspace: ws,
             cloudflaredCmd: `cloudflared tunnel --url ${baseUrl}`,
@@ -598,7 +630,14 @@ export function createRemoteMcpServer(options = {}) {
   return handle;
 }
 
-export { resolveSafePath, resolveActiveWorkspace, WORKSPACE_TOOLS };
+export {
+  resolveSafePath,
+  resolveActiveWorkspace,
+  resolveReadOnlyMode,
+  WORKSPACE_TOOLS,
+  createOAuthManager,
+  getRequestOrigin,
+};
 
 function isMainModule() {
   if (!process.argv[1]) return false;
@@ -628,7 +667,9 @@ if (isMainModule()) {
       console.log(`  Health         : ${info.healthUrl}`);
       console.log(`  Endpoint (Auth): ${info.endpointUrl}`);
       console.log(`  Secret Path URL: ${info.secretPathUrl}`);
-      console.log(`  Auth Enabled   : ${info.authEnabled ? 'yes (Bearer / ?token / /s/<token>/mcp)' : 'NO (GB_REMOTE_NO_AUTH=1)'}`);
+      console.log(`  OAuth Discovery: ${info.oauthDiscoveryUrl}`);
+      console.log(`  Auth Enabled   : ${info.authEnabled ? 'yes (OAuth 2.0 PKCE / Bearer / ?token / /s/<token>/mcp)' : 'NO (GB_REMOTE_NO_AUTH=1)'}`);
+      console.log(`  Safety Mode    : ${info.readOnly ? 'READ-ONLY (writes & shell disabled)' : 'FULL ACCESS'}`);
       console.log(`  Workspace Root : ${info.workspace.root} (${info.workspace.source})`);
       console.log(`  State Dir      : ${srv.stateDir}`);
       console.log(`  Tunnel Hint    : ${info.cloudflaredCmd}`);

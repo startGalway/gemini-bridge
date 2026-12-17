@@ -13,6 +13,18 @@ export const STATE_DIR = process.env.GB_STATE_DIR
   : path.join(ROOT, '.gemini-bridge');
 export const RESULTS_DIR = path.join(STATE_DIR, 'results');
 export const STATE_FILE = path.join(STATE_DIR, 'state.json');
+export const AUDIT_LOG_FILE = path.join(STATE_DIR, 'mcp-audit.jsonl');
+
+function cloneSettings(src) {
+  if (!src || typeof src !== 'object' || Array.isArray(src)) return {};
+  const out = { ...src };
+  if (Array.isArray(src.workspaceProjects)) {
+    out.workspaceProjects = src.workspaceProjects
+      .filter((p) => p && typeof p === 'object')
+      .map((p) => ({ name: p.name, path: p.path }));
+  }
+  return out;
+}
 
 export function isValidHttpUrl(value) {
   if (typeof value !== 'string' || !value.trim()) return false;
@@ -93,7 +105,7 @@ export class TaskStore {
       let dirty = false;
       if (parsed && typeof parsed === 'object') {
         if (parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings)) {
-          this.settings = { ...parsed.settings };
+          this.settings = cloneSettings(parsed.settings);
         }
         const workersList = Array.isArray(parsed.workers)
           ? parsed.workers
@@ -191,12 +203,12 @@ export class TaskStore {
   }
 
   getPersistedSettings() {
-    return { ...this.settings };
+    return cloneSettings(this.settings);
   }
 
   updateSettings(nextSettings, { save = true } = {}) {
     if (nextSettings && typeof nextSettings === 'object' && !Array.isArray(nextSettings)) {
-      this.settings = { ...nextSettings };
+      this.settings = cloneSettings(nextSettings);
       if (save) this.save();
     }
     return this.getPersistedSettings();

@@ -9,6 +9,7 @@ const HELP = `Gemini Bridge CLI
 用法:
   node agent/ask.mjs "你的问题" [选项]
   node agent/ask.mjs --probe            # 诊断页面：输入框/发送按钮/回复容器是否可识别
+  node agent/ask.mjs --probe-models     # 诊断模型菜单与思考等级子菜单结构（只读检测后自动关闭）
   node agent/ask.mjs --status           # 查看中继与扩展连接状态
   node agent/ask.mjs --cleanup          # 关闭扩展自己新开的后台 Gemini 标签页
   node agent/ask.mjs --click-permission always --yes   # 点击当前 Gemini 标签页权限询问里的“始终允许”
@@ -43,6 +44,7 @@ const HELP = `Gemini Bridge CLI
   --worker <id>       配合 --submit 指定 workerId
   --provider <name>   指定网页端提供方：gemini（默认）或 chatgpt
   --model <name>      可选：在发送前自动切换网页端模型/模式（如 fast / thinking / pro / Neon / GPT-4o）
+  --thinking-level <level>  可选：在发送前自动切换思考等级（如 low / medium / high / auto / 低 / 中 / 高）
   --file <path>       附加本地文件用于多模态分析（图片/PDF/音视频/代码，可重复指定）
   --worktree <path>   配合 --submit 指定工作目录 / git worktree 路径
   --branch <name>     配合 --submit 指定 git 分支名
@@ -70,6 +72,7 @@ function parseArgs(argv) {
     json: false,
     debug: false,
     probe: false,
+    probeModels: false,
     status: false,
     cleanup: false,
     permission: null,
@@ -83,6 +86,7 @@ function parseArgs(argv) {
     worker: undefined,
     provider: undefined,
     model: undefined,
+    thinkingLevel: undefined,
     attachments: [],
     worktree: undefined,
     branch: undefined,
@@ -104,6 +108,7 @@ function parseArgs(argv) {
     else if (a === '--new-tab') opts.newTab = true;
     else if (a === '--no-auto-allow') opts.autoAllow = false;
     else if (a === '--probe') opts.probe = true;
+    else if (a === '--probe-models') { opts.probe = true; opts.probeModels = true; }
     else if (a === '--status') opts.status = true;
     else if (a === '--cleanup') opts.cleanup = true;
     else if (a === '--click-permission') opts.permission = String(next()).toLowerCase();
@@ -117,6 +122,7 @@ function parseArgs(argv) {
     else if (a === '--worker') opts.worker = next();
     else if (a === '--provider') opts.provider = String(next()).trim().toLowerCase();
     else if (a === '--model') opts.model = String(next()).trim();
+    else if (a === '--thinking-level' || a === '--thinking') opts.thinkingLevel = String(next()).trim();
     else if (a === '--file' || a === '--attach') opts.attachments.push(next());
     else if (a === '--worktree') opts.worktree = next();
     else if (a === '--branch') opts.branch = next();
@@ -191,6 +197,8 @@ function printTaskResult(t, timedOut = false) {
     'status: ' + t.status + (timedOut ? ' (timedOut)' : '') + '\n' +
     (t.model ? 'model: ' + t.model + '\n' : '') +
     (t.activeModel ? 'activeModel: ' + t.activeModel + '\n' : '') +
+    (t.thinkingLevel ? 'thinkingLevel: ' + t.thinkingLevel + '\n' : '') +
+    (t.activeThinkingLevel ? 'activeThinkingLevel: ' + t.activeThinkingLevel + '\n' : '') +
     (t.worktree ? 'worktree: ' + t.worktree + '\n' : '') +
     (t.branch ? 'branch: ' + t.branch + '\n' : '') +
     (t.geminiUrl ? 'geminiUrl: ' + t.geminiUrl + '\n' : '') +
@@ -231,7 +239,7 @@ async function main() {
   }
 
   if (opts.probe) {
-    const pb = { newTab: opts.newTab };
+    const pb = { newTab: opts.newTab, probeModelMenu: opts.probeModels };
     if (opts.provider) pb.provider = opts.provider;
     const { data } = await callRelay(opts, 'POST', '/probe', pb, 70000);
     if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); if (!data.ok) process.exit(1); return; }
@@ -298,6 +306,7 @@ async function main() {
   if (opts.followup) {
     const body = { prompt, autoAllow: opts.autoAllow };
     if (opts.model !== undefined) body.model = opts.model;
+    if (opts.thinkingLevel !== undefined) body.thinkingLevel = opts.thinkingLevel;
     if (opts.attachments.length) body.attachments = opts.attachments;
     if (opts.timeout !== undefined) body.timeoutMs = opts.timeout;
     if (opts.stable !== undefined) body.stableMs = opts.stable;
@@ -335,6 +344,7 @@ async function main() {
     if (opts.worker !== undefined) body.workerId = opts.worker;
     if (opts.provider !== undefined) body.provider = opts.provider;
     if (opts.model !== undefined) body.model = opts.model;
+    if (opts.thinkingLevel !== undefined) body.thinkingLevel = opts.thinkingLevel;
     if (opts.attachments.length) body.attachments = opts.attachments;
     if (opts.worktree !== undefined) body.worktree = opts.worktree;
     if (opts.branch !== undefined) body.branch = opts.branch;
@@ -373,6 +383,7 @@ async function main() {
   const body = { prompt, newChat: opts.newChat, newTab: opts.newTab, debug: opts.debug, autoAllow: opts.autoAllow };
   if (opts.provider !== undefined) body.provider = opts.provider;
   if (opts.model !== undefined) body.model = opts.model;
+  if (opts.thinkingLevel !== undefined) body.thinkingLevel = opts.thinkingLevel;
   if (opts.attachments.length) body.attachments = opts.attachments;
   if (opts.timeout !== undefined) body.timeoutMs = opts.timeout;
   if (opts.stable !== undefined) body.stableMs = opts.stable;

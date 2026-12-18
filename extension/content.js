@@ -693,7 +693,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Model / Mode selector (Gemini bard-mode-menu-button & ChatGPT model-switcher)
+  // Model / Mode & Thinking Level selector (Gemini Periodic Table / Classic & ChatGPT)
   // ---------------------------------------------------------------------------
   const GEMINI_MODEL_SWITCHER_SELECTORS = [
     '[data-test-id="bard-mode-menu-button"]',
@@ -715,7 +715,21 @@
     ['fast', 'flash', '快速'],
     ['thinking', 'think', '思考', '推理'],
     ['pro', '专业'],
+    ['neon'],
+    ['carbon'],
+    ['hydrogen'],
   ];
+
+  const THINKING_LEVEL_ALIAS_GROUPS = [
+    ['off', 'none', 'disable', 'disabled', '关闭', '无', '不思考'],
+    ['minimal', 'min', 'lowest', '最低', '极低'],
+    ['low', 'light', '低', '轻度', '较快'],
+    ['medium', 'med', 'mid', 'moderate', 'balanced', 'standard', 'default', 'normal', '中', '中等', '标准', '均衡', '默认'],
+    ['high', 'deep', 'max', 'maximum', 'extended', 'heavy', '高', '深度', '最高', '强'],
+    ['auto', 'dynamic', '自动', '动态'],
+  ];
+
+  const THINKING_TRIGGER_RE = /(思考等级|思考程度|思考深度|推理等级|推理深度|thinking\s*level|thinking\s*effort|reasoning\s*effort|reasoning\s*level|thinking\s*budget)/i;
 
   function findModelSwitcherButton() {
     const selectors = currentProvider() === 'chatgpt'
@@ -741,16 +755,24 @@
     return aria ? aria.slice(0, 80) : null;
   }
 
-  function expandModelAliases(requested) {
+  function expandAliases(requested, groups) {
     const q = normText(requested).toLowerCase();
     if (!q) return [];
     const tokens = new Set([q]);
-    for (const group of MODEL_ALIAS_GROUPS) {
-      if (group.some((k) => q === k || q.includes(k))) {
+    for (const group of groups) {
+      if (group.some((k) => q === k || (k.length >= 2 && q.includes(k)))) {
         for (const k of group) tokens.add(k);
       }
     }
     return Array.from(tokens);
+  }
+
+  function expandModelAliases(requested) {
+    return expandAliases(requested, MODEL_ALIAS_GROUPS);
+  }
+
+  function expandThinkingAliases(requested) {
+    return expandAliases(requested, THINKING_LEVEL_ALIAS_GROUPS);
   }
 
   function modelMatchScore(candidateText, requested) {
@@ -758,102 +780,527 @@
     const q = normText(requested).toLowerCase();
     if (!cand || !q) return 0;
     if (cand === q) return 100;
-    if (cand.startsWith(q + ' ') || cand.startsWith(q + '\n')) return 90;
+    if (cand.startsWith(q + ' ') || cand.startsWith(q + '\n') || cand.startsWith(q + '(') || cand.startsWith(q + '（')) return 92;
+    const lines = cand.split(/\n+/).map((s) => s.trim()).filter(Boolean);
+    if (lines.some((l) => l === q)) return 90;
     if (cand.includes(q)) return 80;
     const aliases = expandModelAliases(q);
     for (const alias of aliases) {
       if (alias === q) continue;
-      if (cand === alias) return 75;
+      if (cand === alias || lines.some((l) => l === alias)) return 75;
       if (cand.includes(alias)) return 65;
     }
     return 0;
   }
 
-  function findVisibleModelMenuItems() {
-    const sel = [
-      '.cdk-overlay-container [role="menuitem"]',
-      '.cdk-overlay-container [role="menuitemradio"]',
-      '.cdk-overlay-container [role="option"]',
-      '.cdk-overlay-container button.mat-mdc-menu-item',
-      '.cdk-overlay-container button[role="menuitem"]',
-      '.cdk-overlay-container button',
-      '[data-radix-popper-content-wrapper] [role="menuitem"]',
-      '[data-radix-popper-content-wrapper] [role="option"]',
-      '[role="menu"] [role="menuitem"]',
-      '[role="listbox"] [role="option"]',
-    ].join(', ');
-    let els = [];
-    try { els = Array.from(document.querySelectorAll(sel)); } catch (_) { els = []; }
+  function thinkingLevelMatchScore(candidateText, requested) {
+    const cand = normText(candidateText).toLowerCase();
+    const q = normText(requested).toLowerCase();
+    if (!cand || !q) return 0;
+    if (THINKING_TRIGGER_RE.test(cand) && !expandThinkingAliases(q).some((a) => a.length >= 1 && cand.replace(THINKING_TRIGGER_RE, '').includes(a))) {
+      return 0;
+    }
+    const lines = cand.split(/\n+/).map((s) => s.trim()).filter(Boolean);
+    const firstLine = lines[0] || cand;
+    const aliases = expandThinkingAliases(q);
+    let best = 0;
+    for (const alias of aliases) {
+      if (!alias) continue;
+      const isExactQuery = alias === q;
+      if (cand === alias || firstLine === alias) {
+        best = Math.max(best, isExactQuery ? 100 : 95);
+        continue;
+      }
+      if (lines.some((l) => l === alias)) {
+        best = Math.max(best, isExactQuery ? 92 : 88);
+        continue;
+      }
+      const isCjkSingle = alias.length === 1 && /[\u4e00-\u9fff]/.test(alias);
+      if (isCjkSingle) {
+        if (firstLine.startsWith(alias) && (firstLine.length <= 4 || /^[\u4e00-\u9fff](?:思考|等级|程度|深度|\s|\(|（)/.test(firstLine))) {
+          best = Math.max(best, 85);
+        } else if (lines.some((l) => l.length <= 6 && l.includes(alias))) {
+          best = Math.max(best, 72);
+        }
+      } else {
+        const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const wordRe = /^[a-z0-9]+$/i.test(alias) ? new RegExp('(?:^|[^a-z0-9])' + escaped + '(?:$|[^a-z0-9])', 'i') : null;
+        if (firstLine.startsWith(alias + ' ') || firstLine.startsWith(alias + '(') || firstLine.startsWith(alias + '（')) {
+          best = Math.max(best, isExactQuery ? 90 : 84);
+        } else if (wordRe ? wordRe.test(firstLine) : firstLine.includes(alias)) {
+          best = Math.max(best, isExactQuery ? 82 : 76);
+        } else if (wordRe ? wordRe.test(cand) : cand.includes(alias)) {
+          best = Math.max(best, isExactQuery ? 70 : 65);
+        }
+      }
+    }
+    return best;
+  }
+
+  function isItemSelected(el) {
+    if (!el) return false;
+    if (el.getAttribute('aria-checked') === 'true') return true;
+    if (el.getAttribute('aria-selected') === 'true') return true;
+    if (el.getAttribute('aria-pressed') === 'true') return true;
+    if (el.getAttribute('aria-current') && el.getAttribute('aria-current') !== 'false') return true;
+    if (el.checked === true) return true;
+    const cls = String(el.className || '');
+    if (/(?:^|\s)(?:selected|is-selected|active|checked|mat-button-toggle-checked|mat-mdc-radio-checked|mdc-list-item--selected)(?:\s|$)/i.test(cls)) {
+      return true;
+    }
+    try {
+      const checkIcon = el.querySelector('mat-icon[fonticon="check"], mat-icon[data-mat-icon-name="check"], mat-icon[fonticon="check_circle"], mat-icon[fonticon="radio_button_checked"]');
+      if (checkIcon && isVisible(checkIcon)) return true;
+    } catch (_) { /* ignore */ }
+    return false;
+  }
+
+  function getVisibleOverlayContainers() {
+    const sels = [
+      '.cdk-overlay-pane',
+      '[data-radix-popper-content-wrapper]',
+      '[role="menu"]',
+      '[role="listbox"]',
+      '[role="dialog"]',
+    ];
     const seen = new Set();
     const out = [];
-    for (const el of els) {
-      if (seen.has(el) || !isVisible(el) || isDisabled(el)) continue;
-      const text = normText(el.innerText || el.textContent || el.getAttribute('aria-label') || '');
-      if (!text || text.length > 260) continue;
-      seen.add(el);
-      out.push({ el, text });
+    for (const s of sels) {
+      let els = [];
+      try { els = Array.from(document.querySelectorAll(s)); } catch (_) { els = []; }
+      for (const el of els) {
+        if (seen.has(el) || !isVisible(el)) continue;
+        seen.add(el);
+        out.push(el);
+      }
     }
     return out;
   }
 
-  async function selectModelIfNeeded(requestedModel) {
-    const req = typeof requestedModel === 'string' ? requestedModel.trim() : '';
-    const switcher = findModelSwitcherButton();
-    const current = getActiveModelName(switcher);
-    if (!req) {
-      return { requested: null, activeModel: current, switched: false };
-    }
-    if (!switcher) {
-      throw new BridgeError('MODEL_SWITCHER_NOT_FOUND', '未找到模型选择器按钮，无法切换到模型: ' + req, {
-        provider: currentProvider(), requested: req,
-      });
-    }
-    if (current && modelMatchScore(current, req) >= 65) {
-      return { requested: req, activeModel: current, switched: false, alreadySelected: true };
-    }
+  function findOverlayInteractiveItems(excludeEl) {
+    const itemSel = [
+      'button',
+      '[role="menuitem"]',
+      '[role="menuitemradio"]',
+      '[role="menuitemcheckbox"]',
+      '[role="option"]',
+      '[role="radio"]',
+      '[role="tab"]',
+      '[role="switch"]',
+      'mat-button-toggle',
+      'mat-radio-button',
+      'input[type="radio"]',
+      '[data-test-id][tabindex]',
+      '[tabindex="0"]',
+    ].join(', ');
 
-    try { switcher.click(); } catch (e) {
-      throw new BridgeError('MODEL_SWITCH_FAILED', '点击模型选择器失败: ' + String((e && e.message) || e));
-    }
+    const containers = getVisibleOverlayContainers();
+    const raw = [];
+    const seen = new Set();
 
-    let items = [];
-    const openStart = now();
-    while (now() - openStart < 3000) {
-      await sleep(randInt(150, 260));
-      items = findVisibleModelMenuItems().filter((x) => x.el !== switcher);
-      if (items.length) break;
-    }
-
-    let best = null;
-    for (const item of items) {
-      const score = modelMatchScore(item.text, req);
-      if (score > 0 && (!best || score > best.score)) {
-        best = { ...item, score };
+    for (const container of containers) {
+      let els = [];
+      try { els = Array.from(container.querySelectorAll(itemSel)); } catch (_) { els = []; }
+      for (const el of els) {
+        if (el === excludeEl || seen.has(el) || !isVisible(el)) continue;
+        seen.add(el);
+        const text = normText(el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '');
+        if (!text || text.length > 320) continue;
+        raw.push({
+          el,
+          text,
+          ariaLabel: normText(el.getAttribute('aria-label') || '') || undefined,
+          role: el.getAttribute('role') || undefined,
+          testId: el.getAttribute('data-test-id') || el.getAttribute('data-testid') || undefined,
+          tag: el.tagName.toLowerCase(),
+          disabled: isDisabled(el),
+          selected: isItemSelected(el),
+        });
       }
     }
 
-    if (!best) {
-      try { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })); } catch (_) { /* ignore */ }
+    // Prefer leaf-most interactive elements so outer popover wrappers don't shadow actual cards/buttons.
+    const out = raw.filter((item) => {
+      const childCount = raw.filter((other) => other.el !== item.el && item.el.contains(other.el)).length;
+      if (childCount >= 2) return false;
+      if (childCount === 1 && item.tag !== 'button' && !item.role && !item.testId) return false;
+      return true;
+    });
+    return out;
+  }
+
+  function findVisibleOverlaySliders() {
+    const containers = getVisibleOverlayContainers();
+    const out = [];
+    const seen = new Set();
+    for (const c of containers) {
+      let els = [];
+      try { els = Array.from(c.querySelectorAll('input[type="range"], [role="slider"]')); } catch (_) { els = []; }
+      for (const el of els) {
+        if (seen.has(el) || !isVisible(el) || isDisabled(el)) continue;
+        seen.add(el);
+        out.push(el);
+      }
+    }
+    return out;
+  }
+
+  function hasOpenOverlay() {
+    return getVisibleOverlayContainers().some((c) => {
+      const txt = normText(c.innerText || c.textContent || '');
+      return txt.length > 0;
+    });
+  }
+
+  async function closeOverlays(switcher) {
+    for (let i = 0; i < 3; i++) {
+      if (!hasOpenOverlay()) return;
+      try {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
+        document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
+      } catch (_) { /* ignore */ }
+      await sleep(160);
+    }
+    if (hasOpenOverlay()) {
+      const backdrop = document.querySelector('.cdk-overlay-backdrop');
+      if (backdrop && isVisible(backdrop)) {
+        try { backdrop.click(); } catch (_) { /* ignore */ }
+        await sleep(160);
+      }
+    }
+    if (hasOpenOverlay() && switcher) {
       try { switcher.click(); } catch (_) { /* ignore */ }
-      throw new BridgeError('MODEL_NOT_FOUND', '未在模型列表中找到匹配的模型: ' + req, {
+      await sleep(160);
+    }
+  }
+
+  async function openModelMenu(switcher) {
+    if (!hasOpenOverlay()) {
+      try { switcher.click(); } catch (e) {
+        throw new BridgeError('MODEL_SWITCH_FAILED', '点击模型选择器失败: ' + String((e && e.message) || e));
+      }
+    }
+    let items = [];
+    const openStart = now();
+    while (now() - openStart < 3000) {
+      await sleep(randInt(140, 220));
+      items = findOverlayInteractiveItems(switcher);
+      if (items.length > 0) {
+        // Wait briefly for any Angular/Radix staggered animation to finish rendering sibling cards.
+        await sleep(220);
+        items = findOverlayInteractiveItems(switcher);
+        break;
+      }
+    }
+    return items;
+  }
+
+  async function applySliderThinkingLevel(slider, requestedLevel) {
+    const aliases = expandThinkingAliases(requestedLevel);
+    const tierOrder = ['off', 'minimal', 'low', 'medium', 'high'];
+    let tierIdx = -1;
+    for (let i = 0; i < tierOrder.length; i++) {
+      if (aliases.includes(tierOrder[i])) { tierIdx = i; break; }
+    }
+    if (tierIdx === -1) return null;
+
+    if (slider.tagName === 'INPUT' && slider.type === 'range') {
+      const min = Number(slider.min !== '' ? slider.min : 0);
+      const max = Number(slider.max !== '' ? slider.max : 2);
+      const step = Number(slider.step && slider.step !== 'any' ? slider.step : 1) || 1;
+      const steps = Math.max(1, Math.round((max - min) / step));
+      let ratio = 0.5;
+      if (tierIdx <= 1) ratio = 0;
+      else if (tierIdx === 2) ratio = steps >= 3 ? 1 / steps : 0;
+      else if (tierIdx === 3) ratio = 0.5;
+      else ratio = 1;
+      const targetVal = min + Math.round(ratio * steps) * step;
+      const prevVal = Number(slider.value);
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (setter) setter.call(slider, String(targetVal));
+      else slider.value = String(targetVal);
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      slider.dispatchEvent(new Event('change', { bubbles: true }));
+      await sleep(250);
+      return {
+        requested: requestedLevel,
+        activeThinkingLevel: String(slider.getAttribute('aria-valuetext') || targetVal),
+        previousValue: prevVal,
+        targetValue: targetVal,
+        method: 'rangeInput',
+        switched: prevVal !== targetVal,
+      };
+    }
+
+    // ARIA slider fallback using Home / End / ArrowRight
+    const min = Number(slider.getAttribute('aria-valuemin') || 0);
+    const max = Number(slider.getAttribute('aria-valuemax') || 2);
+    const steps = Math.max(1, Math.round(max - min));
+    let targetStep = Math.round(steps / 2);
+    if (tierIdx <= 1) targetStep = 0;
+    else if (tierIdx === 2) targetStep = steps >= 3 ? 1 : 0;
+    else if (tierIdx === 4) targetStep = steps;
+
+    slider.focus();
+    const fireKey = (key, keyCode) => {
+      slider.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, keyCode, bubbles: true, cancelable: true }));
+      slider.dispatchEvent(new KeyboardEvent('keyup', { key, code: key, keyCode, bubbles: true, cancelable: true }));
+    };
+    if (targetStep === 0) {
+      fireKey('Home', 36);
+    } else if (targetStep === steps) {
+      fireKey('End', 35);
+    } else {
+      fireKey('Home', 36);
+      await sleep(100);
+      for (let s = 0; s < targetStep; s++) {
+        fireKey('ArrowRight', 39);
+        await sleep(80);
+      }
+    }
+    await sleep(250);
+    return {
+      requested: requestedLevel,
+      activeThinkingLevel: String(slider.getAttribute('aria-valuetext') || slider.getAttribute('aria-valuenow') || requestedLevel),
+      method: 'ariaSlider',
+      switched: true,
+    };
+  }
+
+  async function selectThinkingLevelInOpenMenu(switcher, requestedLevel, activeModel) {
+    const req = normText(requestedLevel);
+    if (!req) return { requested: null, activeThinkingLevel: null, switched: false };
+
+    let items = await openModelMenu(switcher);
+
+    const findBestThinkingItem = (list) => {
+      let best = null;
+      for (const item of list) {
+        if (item.disabled) continue;
+        // Skip the submenu trigger button itself (e.g. "思考等级")
+        const isTrigger = THINKING_TRIGGER_RE.test(item.text) && item.text.length <= 40;
+        if (isTrigger) continue;
+        const score = thinkingLevelMatchScore(item.text, req);
+        if (score > 0 && (!best || score > best.score)) {
+          best = { ...item, score };
+        }
+      }
+      return best;
+    };
+
+    // 1) Check if thinking level options are already visible in the opened popover.
+    let best = findBestThinkingItem(items);
+
+    // 2) Otherwise look for a nested thinking-level trigger (e.g. "思考等级" / "Thinking level").
+    if (!best) {
+      const trigger = items.find((item) => !item.disabled && (
+        THINKING_TRIGGER_RE.test(item.text) ||
+        (item.ariaLabel && THINKING_TRIGGER_RE.test(item.ariaLabel))
+      ));
+      if (trigger) {
+        const beforeEls = new Set(items.map((i) => i.el));
+        try {
+          trigger.el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+          trigger.el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+          trigger.el.click();
+        } catch (e) {
+          await closeOverlays(switcher);
+          throw new BridgeError('THINKING_LEVEL_SWITCH_FAILED', '点击思考等级入口失败: ' + String((e && e.message) || e));
+        }
+
+        const subStart = now();
+        let subItems = [];
+        while (now() - subStart < 2500) {
+          await sleep(randInt(160, 240));
+          const allNow = findOverlayInteractiveItems(switcher);
+          const fresh = allNow.filter((x) => !beforeEls.has(x.el) && x.el !== trigger.el);
+          if (fresh.length > 0 || findVisibleOverlaySliders().length > 0) {
+            await sleep(180);
+            const settled = findOverlayInteractiveItems(switcher);
+            subItems = settled.filter((x) => !beforeEls.has(x.el) && x.el !== trigger.el);
+            items = settled;
+            break;
+          }
+          items = allNow;
+        }
+        best = findBestThinkingItem(subItems.length ? subItems : items);
+      }
+    }
+
+    // 3) If a matching thinking option button/radio/menuitem was found, select it.
+    if (best) {
+      if (best.selected) {
+        await closeOverlays(switcher);
+        return {
+          requested: req,
+          activeThinkingLevel: best.text.slice(0, 80),
+          matchedOption: best.text.slice(0, 80),
+          switched: false,
+          alreadySelected: true,
+        };
+      }
+      try { best.el.click(); } catch (e) {
+        await closeOverlays(switcher);
+        throw new BridgeError('THINKING_LEVEL_SWITCH_FAILED', '点击思考等级选项失败: ' + String((e && e.message) || e));
+      }
+      await sleep(randInt(260, 480));
+      await closeOverlays(switcher);
+      return {
         requested: req,
-        currentModel: current,
-        availableOptions: items.map((i) => i.text.slice(0, 80)).slice(0, 15),
+        activeThinkingLevel: best.text.slice(0, 80),
+        matchedOption: best.text.slice(0, 80),
+        switched: true,
+      };
+    }
+
+    // 4) Fallback: check for a visible range slider inside the overlay.
+    const sliders = findVisibleOverlaySliders();
+    if (sliders.length > 0) {
+      const sliderRes = await applySliderThinkingLevel(sliders[0], req);
+      await closeOverlays(switcher);
+      if (sliderRes) return sliderRes;
+    }
+
+    await closeOverlays(switcher);
+    throw new BridgeError('THINKING_LEVEL_NOT_FOUND', '未在思考等级菜单中找到匹配选项: ' + req, {
+      requested: req,
+      activeModel: activeModel || getActiveModelName(),
+      availableOptions: items.map((i) => i.text.slice(0, 80)).slice(0, 20),
+    });
+  }
+
+  async function selectModelAndThinking(requestedModel, requestedThinkingLevel) {
+    const reqModel = typeof requestedModel === 'string' ? requestedModel.trim() : '';
+    const reqThinking = typeof requestedThinkingLevel === 'string' ? requestedThinkingLevel.trim() : '';
+    const switcher = findModelSwitcherButton();
+    const current = getActiveModelName(switcher);
+
+    if (!reqModel && !reqThinking) {
+      return {
+        activeModel: current,
+        activeThinkingLevel: null,
+        modelSwitch: { requested: null, activeModel: current, switched: false },
+        thinkingSwitch: { requested: null, activeThinkingLevel: null, switched: false },
+      };
+    }
+
+    if (!switcher) {
+      throw new BridgeError('MODEL_SWITCHER_NOT_FOUND', '未找到模型选择器按钮，无法切换模型或思考等级', {
+        provider: currentProvider(), requestedModel: reqModel || null, requestedThinkingLevel: reqThinking || null,
       });
     }
 
-    try { best.el.click(); } catch (e) {
-      throw new BridgeError('MODEL_SWITCH_FAILED', '点击目标模型项失败: ' + String((e && e.message) || e));
+    let modelSwitch = { requested: reqModel || null, activeModel: current, switched: false };
+    if (reqModel) {
+      if (current && modelMatchScore(current, reqModel) >= 65) {
+        modelSwitch = { requested: reqModel, activeModel: current, switched: false, alreadySelected: true };
+      } else {
+        const items = await openModelMenu(switcher);
+        let best = null;
+        for (const item of items) {
+          if (item.disabled) continue;
+          if (THINKING_TRIGGER_RE.test(item.text) && item.text.length <= 40) continue;
+          const score = modelMatchScore(item.text, reqModel);
+          if (score > 0 && (!best || score > best.score)) {
+            best = { ...item, score };
+          }
+        }
+        if (!best) {
+          await closeOverlays(switcher);
+          throw new BridgeError('MODEL_NOT_FOUND', '未在模型列表中找到匹配的模型: ' + reqModel, {
+            requested: reqModel,
+            currentModel: current,
+            availableOptions: items.map((i) => i.text.slice(0, 80)).slice(0, 20),
+          });
+        }
+        try { best.el.click(); } catch (e) {
+          await closeOverlays(switcher);
+          throw new BridgeError('MODEL_SWITCH_FAILED', '点击目标模型项失败: ' + String((e && e.message) || e));
+        }
+        await sleep(randInt(300, 550));
+        const after = getActiveModelName() || best.text.slice(0, 80);
+        modelSwitch = {
+          requested: reqModel,
+          previousModel: current,
+          activeModel: after,
+          matchedOption: best.text.slice(0, 80),
+          switched: true,
+        };
+      }
     }
-    await sleep(randInt(300, 600));
-    const after = getActiveModelName() || best.text.slice(0, 80);
+
+    let thinkingSwitch = { requested: reqThinking || null, activeThinkingLevel: null, switched: false };
+    if (reqThinking) {
+      thinkingSwitch = await selectThinkingLevelInOpenMenu(switcher, reqThinking, modelSwitch.activeModel);
+    } else if (hasOpenOverlay()) {
+      await closeOverlays(switcher);
+    }
+
+    const finalModel = getActiveModelName() || modelSwitch.activeModel;
     return {
-      requested: req,
-      previousModel: current,
-      activeModel: after,
-      matchedOption: best.text.slice(0, 80),
-      switched: true,
+      activeModel: finalModel,
+      activeThinkingLevel: thinkingSwitch.activeThinkingLevel || null,
+      modelSwitch,
+      thinkingSwitch,
     };
+  }
+
+  async function probeModelMenuDetails() {
+    const switcher = findModelSwitcherButton();
+    if (!switcher) return { found: false, reason: 'switcher_not_found' };
+    const beforeModel = getActiveModelName(switcher);
+    const items = await openModelMenu(switcher);
+    const overlayHtml = getVisibleOverlayContainers()
+      .map((c) => (c.outerHTML || '').slice(0, 2500))
+      .join('\n---\n')
+      .slice(0, 5000);
+
+    const summaryOf = (list) => list.slice(0, 30).map((i) => ({
+      tag: i.tag,
+      role: i.role,
+      testId: i.testId,
+      ariaLabel: i.ariaLabel,
+      text: i.text.slice(0, 120),
+      selected: i.selected,
+      disabled: i.disabled,
+    }));
+
+    const result = {
+      found: true,
+      activeModel: beforeModel,
+      items: summaryOf(items),
+      sliderCount: findVisibleOverlaySliders().length,
+      overlayHtmlPreview: overlayHtml,
+      thinkingSubmenu: null,
+    };
+
+    const trigger = items.find((i) => !i.disabled && (
+      THINKING_TRIGGER_RE.test(i.text) || (i.ariaLabel && THINKING_TRIGGER_RE.test(i.ariaLabel))
+    ));
+    if (trigger) {
+      const beforeEls = new Set(items.map((i) => i.el));
+      try {
+        trigger.el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+        trigger.el.click();
+      } catch (_) { /* ignore */ }
+      await sleep(450);
+      const afterItems = findOverlayInteractiveItems(switcher);
+      const fresh = afterItems.filter((i) => !beforeEls.has(i.el) && i.el !== trigger.el);
+      const subHtml = getVisibleOverlayContainers()
+        .map((c) => (c.outerHTML || '').slice(0, 2500))
+        .join('\n---\n')
+        .slice(0, 5000);
+      result.thinkingSubmenu = {
+        triggerText: trigger.text.slice(0, 80),
+        freshItems: summaryOf(fresh),
+        allItems: summaryOf(afterItems),
+        sliderCount: findVisibleOverlaySliders().length,
+        overlayHtmlPreview: subHtml,
+      };
+    }
+
+    await closeOverlays(switcher);
+    return result;
   }
 
   // ---------------------------------------------------------------------------
@@ -1098,8 +1545,11 @@
     const baseline = new Set(getResponseElements());
     const newResponses = () => getResponseElements().filter((e) => !baseline.has(e));
 
-    // 3.2) Optional model / mode selection (skips if already active).
-    const modelSwitch = await selectModelIfNeeded(payload && payload.model);
+    // 3.2) Optional model / mode & thinking level selection.
+    const modelAndThinking = await selectModelAndThinking(
+      payload && payload.model,
+      payload && payload.thinkingLevel,
+    );
 
     // 3.5) Optional multimodal file attachments upload.
     const uploadedAttachments = await uploadAttachments(editor, payload && payload.attachments);
@@ -1210,8 +1660,14 @@
             return {
               text: lastText,
               provider: currentProvider(),
-              activeModel: (modelSwitch && modelSwitch.activeModel) || getActiveModelName(),
-              modelSwitch: (modelSwitch && modelSwitch.requested) ? modelSwitch : undefined,
+              activeModel: (modelAndThinking && modelAndThinking.activeModel) || getActiveModelName(),
+              activeThinkingLevel: (modelAndThinking && modelAndThinking.activeThinkingLevel) || undefined,
+              modelSwitch: (modelAndThinking && modelAndThinking.modelSwitch && modelAndThinking.modelSwitch.requested)
+                ? modelAndThinking.modelSwitch
+                : undefined,
+              thinkingSwitch: (modelAndThinking && modelAndThinking.thinkingSwitch && modelAndThinking.thinkingSwitch.requested)
+                ? modelAndThinking.thinkingSwitch
+                : undefined,
               elapsedMs: now() - t0,
               url: location.href,
               title: document.title,
@@ -1273,9 +1729,17 @@
     const { id, cmd, payload } = msg;
     let p;
     if (cmd === 'ping') {
-      p = Promise.resolve({ pong: true, t: now(), url: location.href, provider: currentProvider(), version: '0.3.0' });
+      p = Promise.resolve({ pong: true, t: now(), url: location.href, provider: currentProvider(), version: '0.5.1' });
     } else if (cmd === 'probe') {
-      p = Promise.resolve().then(() => probe());
+      if (payload && payload.probeModelMenu) {
+        p = enqueueExclusive(async () => {
+          const base = probe();
+          base.modelMenu = await probeModelMenuDetails();
+          return base;
+        });
+      } else {
+        p = Promise.resolve().then(() => probe());
+      }
     } else if (cmd === 'ask') {
       p = enqueueAsk(payload || {});
     } else if (cmd === 'clickPermission') {

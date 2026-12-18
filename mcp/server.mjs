@@ -176,6 +176,10 @@ const TOOLS = [
           type: 'string',
           description: 'Optional web model/mode to select before sending (e.g. "fast", "thinking", "pro", "Neon", "GPT-4o"). Omit to keep whatever model is currently active in the browser tab.',
         },
+        thinkingLevel: {
+          type: 'string',
+          description: 'Optional thinking / reasoning effort level to select in the web UI (e.g. "low", "medium", "high", "auto", "off", "低", "中", "高"). Automatically opens the model picker thinking-level submenu (such as Gemini Neon "思考等级") when available.',
+        },
         attachments: {
           type: 'array',
           items: { type: 'string' },
@@ -281,6 +285,10 @@ const TOOLS = [
           type: 'string',
           description: 'Optional model/mode override for this follow-up (e.g. "fast", "thinking", "pro", "Neon").',
         },
+        thinkingLevel: {
+          type: 'string',
+          description: 'Optional thinking / reasoning effort level override for this follow-up (e.g. "low", "medium", "high", "低", "中", "高"). Inherits the worker thinkingLevel when omitted.',
+        },
         timeoutMs: {
           type: 'number',
           description: 'Optional timeout in milliseconds for this follow-up task.',
@@ -385,6 +393,7 @@ async function handleToolCall(name, rawArgs, requestParams = {}) {
     if (workerId !== undefined) body.workerId = workerId;
     if (typeof args.provider === 'string' && args.provider.trim()) body.provider = args.provider.trim();
     if (typeof args.model === 'string' && args.model.trim()) body.model = args.model.trim();
+    if (typeof args.thinkingLevel === 'string' && args.thinkingLevel.trim()) body.thinkingLevel = args.thinkingLevel.trim();
     if (Array.isArray(args.attachments) && args.attachments.length) body.attachments = args.attachments;
     if (worktree !== undefined) body.worktree = worktree;
     if (branch !== undefined) body.branch = branch;
@@ -433,6 +442,7 @@ async function handleToolCall(name, rawArgs, requestParams = {}) {
     }
     const body = { prompt };
     if (typeof args.model === 'string' && args.model.trim()) body.model = args.model.trim();
+    if (typeof args.thinkingLevel === 'string' && args.thinkingLevel.trim()) body.thinkingLevel = args.thinkingLevel.trim();
     if (Array.isArray(args.attachments) && args.attachments.length) body.attachments = args.attachments;
     if (typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs)) body.timeoutMs = args.timeoutMs;
     if (typeof args.requireResultFile === 'boolean') body.requireResultFile = args.requireResultFile;

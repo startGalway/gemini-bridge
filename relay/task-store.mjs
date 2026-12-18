@@ -133,6 +133,7 @@ export class TaskStore {
               workerId: w.workerId,
               provider: typeof w.provider === 'string' ? w.provider : 'gemini',
               model: typeof w.model === 'string' && w.model.trim() ? w.model.trim() : null,
+              thinkingLevel: typeof w.thinkingLevel === 'string' && w.thinkingLevel.trim() ? w.thinkingLevel.trim() : null,
               geminiUrl: typeof w.geminiUrl === 'string' ? w.geminiUrl : null,
               worktree: typeof w.worktree === 'string' ? w.worktree : null,
               branch: typeof w.branch === 'string' ? w.branch : null,
@@ -154,6 +155,8 @@ export class TaskStore {
               provider: typeof t.provider === 'string' ? t.provider : 'gemini',
               model: typeof t.model === 'string' && t.model.trim() ? t.model.trim() : null,
               activeModel: typeof t.activeModel === 'string' && t.activeModel.trim() ? t.activeModel.trim() : null,
+              thinkingLevel: typeof t.thinkingLevel === 'string' && t.thinkingLevel.trim() ? t.thinkingLevel.trim() : null,
+              activeThinkingLevel: typeof t.activeThinkingLevel === 'string' && t.activeThinkingLevel.trim() ? t.activeThinkingLevel.trim() : null,
               status: typeof t.status === 'string' ? t.status : 'failed',
               prompt: typeof t.prompt === 'string' ? t.prompt : '',
               wrappedPrompt: typeof t.wrappedPrompt === 'string' ? t.wrappedPrompt : '',
@@ -349,6 +352,7 @@ export class TaskStore {
     workerId,
     provider,
     model,
+    thinkingLevel,
     worktree,
     branch,
     doneMarker,
@@ -370,6 +374,9 @@ export class TaskStore {
     const resolvedModel = model !== undefined
       ? (typeof model === 'string' && model.trim() ? model.trim() : null)
       : (worker && worker.model ? worker.model : null);
+    const resolvedThinkingLevel = thinkingLevel !== undefined
+      ? (typeof thinkingLevel === 'string' && thinkingLevel.trim() ? thinkingLevel.trim() : null)
+      : (worker && worker.thinkingLevel ? worker.thinkingLevel : null);
     const resolvedWorktree = worktree !== undefined
       ? (typeof worktree === 'string' && worktree.trim() ? worktree.trim() : null)
       : (worker ? worker.worktree : null);
@@ -382,6 +389,7 @@ export class TaskStore {
         workerId: resolvedWorkerId,
         provider: resolvedProvider,
         model: resolvedModel,
+        thinkingLevel: resolvedThinkingLevel,
         geminiUrl: null,
         worktree: resolvedWorktree,
         branch: resolvedBranch,
@@ -394,6 +402,7 @@ export class TaskStore {
     } else {
       if (provider !== undefined) worker.provider = resolvedProvider;
       if (model !== undefined) worker.model = resolvedModel;
+      if (thinkingLevel !== undefined) worker.thinkingLevel = resolvedThinkingLevel;
       if (worktree !== undefined) worker.worktree = resolvedWorktree;
       if (branch !== undefined) worker.branch = resolvedBranch;
       worker.lastTaskId = taskId;
@@ -426,6 +435,8 @@ export class TaskStore {
       provider: resolvedProvider,
       model: resolvedModel,
       activeModel: null,
+      thinkingLevel: resolvedThinkingLevel,
+      activeThinkingLevel: null,
       status: 'queued',
       prompt,
       wrappedPrompt,
@@ -492,6 +503,9 @@ export class TaskStore {
       task.uploadedAttachments = Array.isArray(data.uploadedAttachments) ? data.uploadedAttachments : [];
       if (typeof data.activeModel === 'string' && data.activeModel.trim()) {
         task.activeModel = data.activeModel.trim();
+      }
+      if (typeof data.activeThinkingLevel === 'string' && data.activeThinkingLevel.trim()) {
+        task.activeThinkingLevel = data.activeThinkingLevel.trim();
       }
       task.doneMarkerSeen = !!data.doneMarkerSeen;
       task.error = null;

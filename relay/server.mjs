@@ -1020,12 +1020,16 @@ function submitAsyncTask(body, { forcedWorker = null, forceFollowup = false } = 
   const requestedModel = typeof body.model === 'string' && body.model.trim()
     ? body.model.trim().slice(0, 100)
     : undefined;
+  const requestedThinkingLevel = typeof body.thinkingLevel === 'string' && body.thinkingLevel.trim()
+    ? body.thinkingLevel.trim().slice(0, 50)
+    : undefined;
 
   const { task } = taskStore.createTask({
     prompt,
     workerId: requestedWorkerId,
     provider,
     model: requestedModel,
+    thinkingLevel: requestedThinkingLevel,
     worktree: forceFollowup ? undefined : body.worktree,
     branch: forceFollowup ? undefined : body.branch,
     doneMarker: body.doneMarker,
@@ -1040,6 +1044,7 @@ function submitAsyncTask(body, { forcedWorker = null, forceFollowup = false } = 
     prompt: task.wrappedPrompt,
     provider,
     model: task.model || undefined,
+    thinkingLevel: task.thinkingLevel || undefined,
     timeoutMs,
     newChat,
     chatUrl,
@@ -1090,6 +1095,8 @@ function submitAsyncTask(body, { forcedWorker = null, forceFollowup = false } = 
         taskId: task.taskId,
         workerId: task.workerId,
         provider: task.provider,
+        model: task.model,
+        thinkingLevel: task.thinkingLevel,
         status: 'queued',
         resultFile: task.resultFile,
         doneMarker: task.doneMarker,
@@ -1373,6 +1380,7 @@ const server = http.createServer(async (req, res) => {
         prompt,
         provider,
         model: (typeof body.model === 'string' && body.model.trim()) ? body.model.trim().slice(0, 100) : undefined,
+        thinkingLevel: (typeof body.thinkingLevel === 'string' && body.thinkingLevel.trim()) ? body.thinkingLevel.trim().slice(0, 50) : undefined,
         timeoutMs,
         newChat: body.newChat === true,
         newTab: body.newTab === true,
@@ -1391,7 +1399,11 @@ const server = http.createServer(async (req, res) => {
       try { pb = await readJson(req); } catch (_) { /* body optional */ }
       const provider = normalizeProvider(pb && pb.provider, 'gemini');
       if (!provider) { sendJson(res, 400, { ok: false, error: { code: 'INVALID_PROVIDER', message: 'provider 必须是 gemini 或 chatgpt' } }); return; }
-      const result = await enqueue('probe', { provider, newTab: !!(pb && pb.newTab) }, 45000);
+      const result = await enqueue('probe', {
+        provider,
+        newTab: !!(pb && pb.newTab),
+        probeModelMenu: !!(pb && pb.probeModelMenu),
+      }, 45000);
       sendJson(res, 200, result);
       return;
     }

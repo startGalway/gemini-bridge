@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// Gemini Bridge - local relay.
-//   - WebSocket endpoint for the Chrome extension:  ws://127.0.0.1:8765/ws
-//   - HTTP JSON API for local agents:               http://127.0.0.1:8765/ask | /probe | /status
-// Binds to loopback only. No external network access is performed by this process.
+// Gemini Bridge - local relay (v0.5.1).
+//   - WebSocket endpoint for browser extensions:    ws://127.0.0.1:8765/ws
+//   - HTTP JSON API for local agents & Web Console: http://127.0.0.1:8765/ask | /probe | /status | /tasks | /worktrees
+//   - Local OpenAI & Anthropic Gateway:             http://127.0.0.1:8765/v1/models | /v1/chat/completions | /v1/messages
+// Binds to loopback only with strict Origin / Sec-Fetch-Site / Content-Type CSRF & WS hijack protection.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,6 +14,14 @@ import { fileURLToPath } from 'node:url';
 import { MiniWebSocket, acceptKey } from './ws.mjs';
 import { TaskStore, STATE_DIR, ROOT, AUDIT_LOG_FILE } from './task-store.mjs';
 import { TunnelManager, normalizePublicUrl } from './tunnel.mjs';
+import {
+  createManagedWorktree,
+  listManagedWorktrees,
+  getManagedWorktreeDiff,
+  mergeManagedWorktree,
+  removeManagedWorktree,
+} from './worktree.mjs';
+import { createGatewayHandler } from './gateway.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_HTML_PATH = path.join(__dirname, 'ui.html');
@@ -25,8 +34,21 @@ const PORT = Number(process.env.GB_PORT || 8765);
 const TOKEN = process.env.GB_TOKEN || '';
 const MAX_ATTACHMENTS = Math.max(1, Number(process.env.GB_MAX_ATTACHMENTS || 10));
 const MAX_FILE_BYTES = Math.max(1, Number(process.env.GB_MAX_FILE_MB || 20)) * 1024 * 1024;
-const SUPPORTED_PROVIDERS = ['gemini', 'chatgpt'];
+const SUPPORTED_PROVIDERS = ['gemini', 'chatgpt', 'claude', 'deepseek', 'kimi', 'grok'];
+const SUPPORTED_MODES = ['default', 'deep_research', 'canvas', 'web_search'];
+const FAILOVER_ERROR_CODES = new Set([
+  'RATE_LIMITED',
+  'MODEL_CAP_REACHED',
+  'AUTH_REQUIRED',
+  'CAPTCHA_REQUIRED',
+  'NO_PROVIDER_TAB',
+]);
 const DEFAULT_TIMEOUT_MS = Number(process.env.GB_TIMEOUT_MS || 180000);
+const DEFAULT_TASK_TIMEOUT_MS = 600000;
+const MAX_QUEUE = 20;
+const MAX_PROJECTS = 50;
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const HEARTBEAT_MS = 15000;
 
 const MIME_BY_EXT = {
   '.png': 'image/png',
@@ -60,8 +82,52 @@ function normalizeProvider(raw, fallback = 'gemini') {
   if (raw == null || raw === '') return fallback;
   const s = String(raw).trim().toLowerCase();
   if (s === 'gemini' || s === 'google') return 'gemini';
-  if (s === 'chatgpt' || s === 'openai') return 'chatgpt';
+  if (s === 'chatgpt' || s === 'openai' || s === 'gpt') return 'chatgpt';
+  if (s === 'claude' || s === 'anthropic') return 'claude';
+  if (s === 'deepseek') return 'deepseek';
+  if (s === 'kimi' || s === 'moonshot') return 'kimi';
+  if (s === 'grok' || s === 'xai') return 'grok';
   return null;
+}
+
+function normalizeMode(raw, fallback = undefined) {
+  if (raw == null || raw === '') return fallback;
+  const s = String(raw).trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (SUPPORTED_MODES.includes(s)) return s;
+  return null;
+}
+
+function normalizeFallbackProviders(raw, primaryProvider) {
+  if (raw == null || raw === '') return { ok: true, list: [] };
+  let items;
+  if (Array.isArray(raw)) {
+    items = raw;
+  } else if (typeof raw === 'string') {
+    items = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  } else {
+    return {
+      ok: false,
+      error: { code: 'INVALID_PROVIDER', message: 'fallbackProviders 必须是 provider 字符串数组' },
+    };
+  }
+
+  const out = [];
+  for (const item of items) {
+    const p = normalizeProvider(item, null);
+    if (!p) {
+      return {
+        ok: false,
+        error: {
+          code: 'INVALID_PROVIDER',
+          message: `不支持的 fallback provider: ${String(item)}（支持: ${SUPPORTED_PROVIDERS.join(', ')}）`,
+        },
+      };
+    }
+    if (p !== primaryProvider && !out.includes(p)) {
+      out.push(p);
+    }
+  }
+  return { ok: true, list: out };
 }
 
 function validateAttachments(raw) {
@@ -111,11 +177,6 @@ function encodeAttachmentsForExt(metaList) {
     dataBase64: fs.readFileSync(m.path).toString('base64'),
   }));
 }
-const DEFAULT_TASK_TIMEOUT_MS = 600000;
-const MAX_QUEUE = 20;
-const MAX_PROJECTS = 50;
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
-const HEARTBEAT_MS = 15000;
 
 const taskStore = new TaskStore({ stateDir: STATE_DIR });
 
@@ -360,6 +421,24 @@ function publicSettings() {
   };
 }
 
+function broadcastWelcomeToExtensions() {
+  const msg = JSON.stringify({
+    type: 'welcome',
+    version: VERSION,
+    heartbeatMs: HEARTBEAT_MS,
+    pacing: {
+      minIntervalMs: settings.minIntervalMs,
+      jitterMs: settings.jitterMs,
+      dailyLimit: settings.dailyLimit,
+    },
+  });
+  for (const session of state.sessions.values()) {
+    if (session.ws && !session.ws.closed) {
+      try { session.ws.sendText(msg); } catch (_) { /* ignore */ }
+    }
+  }
+}
+
 function applyConfigPatch(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return { ok: false, error: { code: 'INVALID_CONFIG', message: '请求体必须是 JSON 对象' } };
@@ -464,21 +543,8 @@ function applyConfigPatch(body) {
 
   Object.assign(settings, next);
   taskStore.updateSettings(settings);
-
-  if (state.ext && !state.ext.closed) {
-    try {
-      state.ext.sendText(JSON.stringify({
-        type: 'welcome',
-        version: VERSION,
-        heartbeatMs: HEARTBEAT_MS,
-        pacing: {
-          minIntervalMs: settings.minIntervalMs,
-          jitterMs: settings.jitterMs,
-          dailyLimit: settings.dailyLimit,
-        },
-      }));
-    } catch (_) { /* ignore */ }
-  }
+  broadcastWelcomeToExtensions();
+  schedulePump(0);
 
   return { ok: true, data: publicSettings() };
 }
@@ -653,7 +719,6 @@ async function startRemoteMcp() {
       GB_STATE_DIR: STATE_DIR,
       GB_WORKSPACE_DIR: workspaceDir,
     };
-    // Let state.json settings.remoteMcpReadOnly be the live source of truth so UI/API toggles take effect immediately.
     delete childEnv.GB_REMOTE_READONLY;
 
     remoteMcp.lastExitCode = null;
@@ -748,18 +813,40 @@ function localDateKey(d = new Date()) {
   return `${y}-${m}-${day}`;
 }
 
+// ---------------------------------------------------------------------------
+// Multi-Session Extension Pool & Pacing State
+// ---------------------------------------------------------------------------
 const state = {
-  ext: null,
-  extInfo: null,
+  sessions: new Map(), // sessionId -> ExtSession
+  wsToSession: new Map(), // ws -> ExtSession
+  sessionSeq: 0,
   queue: [],
-  current: null, // { id, cmd, startedAt, resolve }
   lastAskStartedAt: 0,
   lastAskFinishedAt: 0,
   asksCompleted: 0,
   dailyDate: localDateKey(),
   dailyAsks: 0,
 };
-let pumping = false;
+
+let pumpTimer = null;
+
+function schedulePump(delayMs = 0) {
+  const ms = Math.max(0, Math.round(delayMs));
+  if (ms === 0) {
+    if (pumpTimer) {
+      clearTimeout(pumpTimer);
+      pumpTimer = null;
+    }
+    queueMicrotask(() => pump());
+    return;
+  }
+  if (pumpTimer) return;
+  pumpTimer = setTimeout(() => {
+    pumpTimer = null;
+    pump();
+  }, ms);
+  if (pumpTimer.unref) pumpTimer.unref();
+}
 
 function refreshDailyCounter() {
   const today = localDateKey();
@@ -774,46 +861,150 @@ function dailyQuotaExceeded() {
   return settings.dailyLimit > 0 && state.dailyAsks >= settings.dailyLimit;
 }
 
-// ---------------------------------------------------------------------------
-// Extension connection
-// ---------------------------------------------------------------------------
-function failCurrent(code, message) {
-  const cur = state.current;
-  if (!cur) return;
-  state.current = null;
+function computeNextPacingReadyAt(finishedAt) {
+  if (!finishedAt || (settings.minIntervalMs <= 0 && settings.jitterMs <= 0)) return 0;
+  const gap = settings.minIntervalMs + (settings.jitterMs > 0 ? Math.floor(Math.random() * (settings.jitterMs + 1)) : 0);
+  return finishedAt + gap;
+}
+
+function normalizeAvailableProvidersList(raw) {
+  if (!Array.isArray(raw)) return null;
+  const out = [];
+  for (const p of raw) {
+    const norm = normalizeProvider(p, null);
+    if (norm && !out.includes(norm)) out.push(norm);
+  }
+  return out;
+}
+
+function failSessionCurrent(session, code, message) {
+  if (!session || !session.current) return;
+  const cur = session.current;
+  session.current = null;
   cur.resolve({ ok: false, error: { code, message } });
 }
 
 function handleExtMessage(ws, msg) {
   if (!msg || typeof msg !== 'object') return;
+  const session = state.wsToSession.get(ws);
+  if (!session) return;
+
   if (msg.type === 'hello') {
-    if (state.ext === ws && state.extInfo) {
-      state.extInfo.hello = { version: msg.version, ua: msg.ua, at: Date.now(), role: msg.role };
-      log('extension hello: version=' + msg.version);
+    const incomingSid = (typeof msg.sessionId === 'string' && msg.sessionId.trim())
+      ? msg.sessionId.trim().slice(0, 128)
+      : null;
+
+    if (incomingSid && incomingSid !== session.sessionId) {
+      const prevSameId = state.sessions.get(incomingSid);
+      if (prevSameId && prevSameId !== session) {
+        failSessionCurrent(prevSameId, 'EXTENSION_RECONNECTED', '同会话扩展已重新连接，当前命令被中断，请重试');
+        state.sessions.delete(incomingSid);
+        state.wsToSession.delete(prevSameId.ws);
+        try { prevSameId.ws.close(1000, 'replaced by same sessionId'); } catch (_) { /* ignore */ }
+      }
+      state.sessions.delete(session.sessionId);
+      session.sessionId = incomingSid;
+      session.explicitSessionId = true;
+      state.sessions.set(incomingSid, session);
+    } else if (incomingSid && incomingSid === session.sessionId) {
+      session.explicitSessionId = true;
     }
+
+    const providers = normalizeAvailableProvidersList(msg.availableProviders);
+    if (providers !== null) {
+      session.availableProviders = providers;
+    }
+
+    session.hello = {
+      version: msg.version,
+      ua: msg.ua,
+      at: Date.now(),
+      role: msg.role,
+      sessionId: session.sessionId,
+      ...(session.availableProviders !== null ? { availableProviders: session.availableProviders } : {}),
+    };
+    log(`extension hello: sessionId=${session.sessionId} version=${msg.version || 'unknown'} providers=${session.availableProviders ? session.availableProviders.join(',') : '*'}`);
+    schedulePump(0);
     return;
   }
+
   if (msg.type === 'result') {
-    const cur = state.current;
-    if (!cur || cur.id !== msg.id || state.ext !== ws) return; // late or duplicate result -> ignore
-    state.current = null;
-    cur.resolve(msg.ok ? { ok: true, data: msg.data } : { ok: false, error: msg.error || { code: 'EXTENSION_ERROR', message: '扩展返回失败' } });
+    const cur = session.current;
+    if (!cur || cur.id !== msg.id) return;
+    session.current = null;
+    cur.resolve(
+      msg.ok
+        ? { ok: true, data: msg.data }
+        : { ok: false, error: msg.error || { code: 'EXTENSION_ERROR', message: '扩展返回失败' } }
+    );
     return;
   }
+
   if (msg.type === 'event') {
-    log('extension event', msg.id, msg.event);
+    if (msg.event === 'session.providers') {
+      const rawList = (msg.data && Array.isArray(msg.data.availableProviders))
+        ? msg.data.availableProviders
+        : (Array.isArray(msg.availableProviders) ? msg.availableProviders : null);
+      const providers = normalizeAvailableProvidersList(rawList);
+      if (providers !== null) {
+        session.availableProviders = providers;
+        if (session.hello) session.hello.availableProviders = providers;
+        schedulePump(0);
+      }
+      return;
+    }
+
+    if (msg.event === 'task.progress') {
+      const rawData = (msg.data && typeof msg.data === 'object') ? msg.data : msg;
+      let targetCur = null;
+      if (session.current && (!msg.id || session.current.id === msg.id)) {
+        targetCur = session.current;
+      } else if (msg.id) {
+        for (const s of state.sessions.values()) {
+          if (s.current && s.current.id === msg.id) {
+            targetCur = s.current;
+            break;
+          }
+        }
+      }
+      const targetTaskId = (targetCur && targetCur.taskId)
+        || (typeof rawData.taskId === 'string' && rawData.taskId ? rawData.taskId : null)
+        || (typeof msg.taskId === 'string' && msg.taskId ? msg.taskId : null);
+
+      if (targetTaskId) {
+        taskStore.updateTaskProgress(targetTaskId, rawData);
+      }
+      if (targetCur && typeof targetCur.onProgress === 'function') {
+        try { targetCur.onProgress(rawData); } catch (_) { /* ignore */ }
+      }
+      return;
+    }
+
+    log('extension event', session.sessionId, msg.id, msg.event);
   }
 }
 
 function attachExtension(ws, req) {
-  const previous = state.ext;
-  state.ext = ws;
-  state.extInfo = { connectedAt: Date.now(), remote: req.socket.remoteAddress || '', hello: null };
-  if (previous && previous !== ws) {
-    if (state.current) failCurrent('EXTENSION_RECONNECTED', '扩展已重新连接，当前命令被中断，请重试');
-    try { previous.close(1000, 'replaced by new connection'); } catch (_) { /* ignore */ }
-  }
-  log('extension connected from ' + state.extInfo.remote);
+  const sessionId = `session-${++state.sessionSeq}`;
+  const session = {
+    sessionId,
+    explicitSessionId: false,
+    ws,
+    connectedAt: Date.now(),
+    remote: req.socket.remoteAddress || '',
+    hello: null,
+    availableProviders: null, // null means wildcard/legacy (supports any provider)
+    busy: false,
+    current: null,
+    lastAskStartedAt: 0,
+    lastAskFinishedAt: 0,
+    pacingReadyAt: 0,
+    asksCompleted: 0,
+  };
+
+  state.sessions.set(sessionId, session);
+  state.wsToSession.set(ws, session);
+  log(`extension connected (${sessionId}) from ${session.remote}; active sessions=${state.sessions.size}`);
 
   const heartbeat = setInterval(() => {
     if (ws.closed) return;
@@ -826,35 +1017,300 @@ function attachExtension(ws, req) {
     try { msg = JSON.parse(text); } catch (_) { return; }
     handleExtMessage(ws, msg);
   });
+
   ws.on('close', () => {
     clearInterval(heartbeat);
-    if (state.ext === ws) {
-      state.ext = null;
-      state.extInfo = null;
-      log('extension disconnected');
-      failCurrent('EXTENSION_DISCONNECTED', '扩展与本地中继的连接已断开');
+    state.wsToSession.delete(ws);
+    if (state.sessions.get(session.sessionId) === session) {
+      state.sessions.delete(session.sessionId);
     }
+    log(`extension disconnected (${session.sessionId}); active sessions=${state.sessions.size}`);
+    failSessionCurrent(session, 'EXTENSION_DISCONNECTED', '扩展与本地中继的连接已断开');
+    schedulePump(0);
   });
+
   ws.on('error', () => { /* close handler will follow */ });
 
   try {
     ws.sendText(JSON.stringify({
       type: 'welcome',
       version: VERSION,
+      sessionId,
       heartbeatMs: HEARTBEAT_MS,
       pacing: { minIntervalMs: settings.minIntervalMs, jitterMs: settings.jitterMs, dailyLimit: settings.dailyLimit },
     }));
   } catch (_) { /* ignore */ }
+
+  schedulePump(0);
 }
 
 // ---------------------------------------------------------------------------
-// Job queue (strictly serial, with human-like pacing between asks)
+// Session Selection, Pacing & Multi-Provider / Multi-Profile Auto-Failover
 // ---------------------------------------------------------------------------
-function enqueue(cmd, payload, timeoutMs, meta = null) {
+function sessionAdvertisesProvider(session, provider) {
+  if (!session || !session.ws || session.ws.closed) return false;
+  if (session.availableProviders === null) return true;
+  return Array.isArray(session.availableProviders) && session.availableProviders.includes(provider);
+}
+
+function selectSessionForProvider(provider, { isAsk = true, excludePairs = null, allowUnadvertisedFallback = true } = {}) {
+  const now = Date.now();
+  const allConnected = Array.from(state.sessions.values()).filter((s) => s.ws && !s.ws.closed);
+  if (!allConnected.length) {
+    return { session: null, reason: 'no_sessions', minWaitMs: 250 };
+  }
+
+  const untried = allConnected.filter((s) => !excludePairs || !excludePairs.has(`${s.sessionId}:${provider}`));
+  if (!untried.length) {
+    return { session: null, reason: 'all_tried', minWaitMs: 0 };
+  }
+
+  const matching = untried.filter((s) => sessionAdvertisesProvider(s, provider));
+  const pool = matching.length > 0
+    ? matching
+    : (allowUnadvertisedFallback ? untried : untried.filter((s) => Array.isArray(s.availableProviders) && s.availableProviders.length === 0));
+
+  if (!pool.length) {
+    return { session: null, reason: 'no_matching_provider', minWaitMs: 0 };
+  }
+
+  const idlePool = pool.filter((s) => !s.busy);
+  if (!idlePool.length) {
+    return { session: null, reason: 'busy', minWaitMs: 100 };
+  }
+
+  if (!isAsk) {
+    return { session: idlePool[0], reason: 'ready', minWaitMs: 0 };
+  }
+
+  let minWaitMs = Infinity;
+  for (const s of idlePool) {
+    const readyAt = s.pacingReadyAt || 0;
+    const wait = readyAt - now;
+    if (wait <= 0) {
+      return { session: s, reason: 'ready', minWaitMs: 0 };
+    }
+    if (wait < minWaitMs) minWaitMs = wait;
+  }
+
+  return { session: null, reason: 'pacing', minWaitMs: Number.isFinite(minWaitMs) ? Math.max(10, minWaitMs) : 100 };
+}
+
+function sendCommandOnSession(session, cmd, payload, timeoutMs, { taskId = null, onProgress = null } = {}) {
+  const cmdId = crypto.randomUUID();
+  const isAsk = cmd === 'ask';
+  if (isAsk) {
+    const now = Date.now();
+    session.lastAskStartedAt = now;
+    state.lastAskStartedAt = now;
+  }
+
+  return new Promise((resolve) => {
+    const timeoutBudget = timeoutMs + 10000 + (isAsk ? settings.minIntervalMs + settings.jitterMs : 0);
+    const timer = setTimeout(() => {
+      if (session.current && session.current.id === cmdId) {
+        const cur = session.current;
+        session.current = null;
+        cur.resolve({ ok: false, error: { code: 'TIMEOUT', message: '等待扩展返回超时（' + timeoutBudget + 'ms）' } });
+      }
+    }, timeoutBudget);
+
+    session.current = {
+      id: cmdId,
+      cmd,
+      taskId,
+      onProgress,
+      startedAt: Date.now(),
+      resolve: (r) => {
+        clearTimeout(timer);
+        resolve(r);
+      },
+    };
+
+    try {
+      session.ws.sendText(JSON.stringify({ type: 'cmd', id: cmdId, cmd, payload }));
+    } catch (e) {
+      clearTimeout(timer);
+      if (session.current && session.current.id === cmdId) session.current = null;
+      resolve({ ok: false, error: { code: 'SEND_FAILED', message: String((e && e.message) || e) } });
+    }
+  });
+}
+
+async function acquireFailoverTarget(providerChain, startIdx, triedPairs) {
+  const waitDeadline = Date.now() + 3000;
+  for (;;) {
+    let sawBusyCandidate = false;
+    let minPacingWait = Infinity;
+
+    for (let i = startIdx; i < providerChain.length; i++) {
+      const candidateProvider = providerChain[i];
+      const sel = selectSessionForProvider(candidateProvider, {
+        isAsk: true,
+        excludePairs: triedPairs,
+        allowUnadvertisedFallback: false,
+      });
+      if (sel.session) {
+        sel.session.busy = true;
+        return { provider: candidateProvider, session: sel.session, providerIdx: i };
+      }
+      if (sel.reason === 'busy') {
+        sawBusyCandidate = true;
+      } else if (sel.reason === 'pacing') {
+        sawBusyCandidate = true;
+        minPacingWait = Math.min(minPacingWait, sel.minWaitMs);
+      }
+    }
+
+    if (!sawBusyCandidate || Date.now() >= waitDeadline) {
+      return null;
+    }
+    const waitMs = Number.isFinite(minPacingWait) ? Math.min(250, Math.max(20, minPacingWait)) : 80;
+    await sleep(waitMs);
+  }
+}
+
+async function runJobOnPool(job, initialSession, initialProvider) {
+  const isAsk = job.cmd === 'ask';
+  const taskId = (job.meta && job.meta.taskId) || null;
+  const fallbackList = Array.isArray(job.fallbackProviders) ? job.fallbackProviders : [];
+  const providerChain = [initialProvider, ...fallbackList.filter((p) => p && p !== initialProvider)];
+  const triedPairs = new Set();
+  const failoverHistory = [];
+
+  let curSession = initialSession;
+  let curProvider = initialProvider;
+  let curProviderIdx = 0;
+  let startedHookCalled = false;
+  let finalResult = null;
+
+  try {
+    for (;;) {
+      triedPairs.add(`${curSession.sessionId}:${curProvider}`);
+
+      if (!startedHookCalled) {
+        startedHookCalled = true;
+        if (job.meta && typeof job.meta.onStart === 'function') {
+          try { job.meta.onStart(job, curSession, curProvider); } catch (e) { log('job onStart error', e); }
+        }
+      } else if (taskId) {
+        taskStore.markRunning(taskId, { sessionId: curSession.sessionId, provider: curProvider });
+      }
+
+      const attemptPayload = {
+        ...job.payload,
+        provider: curProvider,
+      };
+      if (failoverHistory.length > 0 && attemptPayload.chatUrl) {
+        attemptPayload.chatUrl = null;
+        attemptPayload.newChat = true;
+      }
+
+      let result;
+      try {
+        result = await sendCommandOnSession(curSession, job.cmd, attemptPayload, job.timeoutMs, {
+          taskId,
+          onProgress: job.meta && job.meta.onProgress,
+        });
+      } finally {
+        if (isAsk) {
+          const fin = Date.now();
+          curSession.lastAskFinishedAt = fin;
+          curSession.pacingReadyAt = computeNextPacingReadyAt(fin);
+          curSession.asksCompleted += 1;
+          state.lastAskFinishedAt = fin;
+        }
+        await sleep(150);
+        curSession.busy = false;
+        schedulePump(0);
+      }
+
+      finalResult = result;
+      if (result.ok || !isAsk || job.cancelled) {
+        break;
+      }
+
+      const errCode = result.error && result.error.code;
+      if (!FAILOVER_ERROR_CODES.has(errCode)) {
+        break;
+      }
+
+      const nextTarget = await acquireFailoverTarget(providerChain, curProviderIdx, triedPairs);
+      if (!nextTarget) {
+        break;
+      }
+
+      const entry = {
+        fromProvider: curProvider,
+        fromSessionId: curSession.sessionId,
+        toProvider: nextTarget.provider,
+        toSessionId: nextTarget.session.sessionId,
+        reasonCode: errCode,
+        reasonMessage: (result.error && result.error.message) || errCode,
+        at: Date.now(),
+      };
+      failoverHistory.push(entry);
+      log(`auto-failover (${taskId || job.id}): ${entry.fromProvider}@${entry.fromSessionId} -> ${entry.toProvider}@${entry.toSessionId} (${errCode})`);
+
+      if (taskId) {
+        taskStore.recordTaskFailover(taskId, entry, nextTarget.provider, nextTarget.session.sessionId);
+      }
+
+      curSession = nextTarget.session;
+      curProvider = nextTarget.provider;
+      curProviderIdx = nextTarget.providerIdx;
+    }
+  } catch (e) {
+    if (curSession && curSession.busy) {
+      curSession.busy = false;
+      schedulePump(0);
+    }
+    finalResult = {
+      ok: false,
+      error: { code: 'INTERNAL_ERROR', message: String((e && e.message) || e) },
+    };
+  }
+
+  if (isAsk) {
+    state.asksCompleted += 1;
+    refreshDailyCounter();
+    state.dailyAsks += 1;
+  }
+
+  if (finalResult && finalResult.ok && failoverHistory.length > 0) {
+    finalResult = {
+      ...finalResult,
+      data: {
+        ...(finalResult.data || {}),
+        provider: curProvider,
+        failoverHistory,
+      },
+    };
+  }
+
+  if (job.meta) {
+    job.meta.finalProvider = curProvider;
+    job.meta.finalSessionId = curSession ? curSession.sessionId : null;
+    job.meta.failoverHistory = failoverHistory;
+  }
+
+  job.resolve(finalResult);
+}
+
+function enqueue(cmd, payload, timeoutMs, meta = null, fallbackProviders = []) {
   if (state.queue.length >= MAX_QUEUE) {
     return Promise.resolve({ ok: false, error: { code: 'QUEUE_FULL', message: '中继队列已满，请稍后再试' } });
   }
-  const job = { id: crypto.randomUUID(), cmd, payload, timeoutMs, meta, cancelled: false };
+  const job = {
+    id: crypto.randomUUID(),
+    cmd,
+    payload: payload || {},
+    fallbackProviders: Array.isArray(fallbackProviders) ? fallbackProviders : [],
+    timeoutMs,
+    meta,
+    enqueuedAt: Date.now(),
+    cancelled: false,
+  };
   return new Promise((resolve) => {
     job.resolve = resolve;
     state.queue.push(job);
@@ -862,97 +1318,114 @@ function enqueue(cmd, payload, timeoutMs, meta = null) {
   });
 }
 
-async function pump() {
-  if (pumping) return;
-  pumping = true;
-  try {
-    while (state.queue.length) {
-      const job = state.queue[0];
+function pump() {
+  if (!state.queue.length) return;
 
-      // Wait for the extension to connect/reconnect.
-      const waitStart = Date.now();
-      while (!state.ext && !job.cancelled && Date.now() - waitStart < 20000) await sleep(100);
-      if (job.cancelled || state.queue[0] !== job) continue;
-      if (!state.ext) {
-        state.queue.shift();
-        job.resolve({ ok: false, error: { code: 'EXTENSION_NOT_CONNECTED', message: 'Chrome 扩展尚未连接本地中继。请确认 Chrome 正在运行、Gemini Bridge 扩展已加载并启用。' } });
-        continue;
-      }
+  const now = Date.now();
+  let minWakeMs = Infinity;
 
-      if (job.cmd === 'ask' && dailyQuotaExceeded()) {
-        state.queue.shift();
+  for (let i = 0; i < state.queue.length; i++) {
+    const job = state.queue[i];
+    if (job.cancelled) {
+      state.queue.splice(i, 1);
+      i--;
+      continue;
+    }
+
+    const isAsk = job.cmd === 'ask';
+    if (isAsk && dailyQuotaExceeded()) {
+      state.queue.splice(i, 1);
+      i--;
+      job.resolve({
+        ok: false,
+        error: {
+          code: 'DAILY_LIMIT_EXCEEDED',
+          message: `已达到今日调用上限（${state.dailyAsks}/${settings.dailyLimit}），请明日再试或调整 GB_DAILY_LIMIT`,
+        },
+      });
+      continue;
+    }
+
+    if (state.sessions.size === 0) {
+      const waited = now - job.enqueuedAt;
+      if (waited >= 20000) {
+        state.queue.splice(i, 1);
+        i--;
         job.resolve({
           ok: false,
           error: {
-            code: 'DAILY_LIMIT_EXCEEDED',
-            message: `已达到今日调用上限（${state.dailyAsks}/${settings.dailyLimit}），请明日再试或调整 GB_DAILY_LIMIT`,
+            code: 'EXTENSION_NOT_CONNECTED',
+            message: 'Chrome 扩展尚未连接本地中继。请确认浏览器正在运行、Gemini Bridge 扩展已加载并启用。',
           },
         });
         continue;
       }
-
-      // Human-like gap between successive asks (configurable via env / POST /config).
-      if (job.cmd === 'ask' && state.lastAskFinishedAt && (settings.minIntervalMs > 0 || settings.jitterMs > 0)) {
-        const gap = settings.minIntervalMs + (settings.jitterMs > 0 ? Math.floor(Math.random() * (settings.jitterMs + 1)) : 0);
-        const wait = state.lastAskFinishedAt + gap - Date.now();
-        if (wait > 0) {
-          await sleep(wait);
-          continue; // re-evaluate queue head: ext may have dropped or job may have been cancelled
-        }
-      }
-      if (job.cancelled || state.queue[0] !== job) continue;
-      if (!state.ext) continue;
-
-      state.queue.shift();
-      const ws = state.ext;
-      if (job.meta && typeof job.meta.onStart === 'function') {
-        try { job.meta.onStart(job); } catch (e) { log('job onStart error', e); }
-      }
-      if (job.cmd === 'ask') state.lastAskStartedAt = Date.now();
-
-      const result = await new Promise((resolve) => {
-        const timeoutBudget = job.timeoutMs + 10000 + (job.cmd === 'ask' ? settings.minIntervalMs + settings.jitterMs : 0);
-        const timer = setTimeout(() => {
-          if (state.current && state.current.id === job.id) {
-            const cur = state.current;
-            state.current = null;
-            cur.resolve({ ok: false, error: { code: 'TIMEOUT', message: '等待扩展返回超时（' + timeoutBudget + 'ms）' } });
-          }
-        }, timeoutBudget);
-        state.current = {
-          id: job.id,
-          cmd: job.cmd,
-          taskId: (job.meta && job.meta.taskId) || null,
-          startedAt: Date.now(),
-          resolve: (r) => { clearTimeout(timer); resolve(r); },
-        };
-        try {
-          ws.sendText(JSON.stringify({ type: 'cmd', id: job.id, cmd: job.cmd, payload: job.payload }));
-        } catch (e) {
-          clearTimeout(timer);
-          if (state.current && state.current.id === job.id) state.current = null;
-          resolve({ ok: false, error: { code: 'SEND_FAILED', message: String((e && e.message) || e) } });
-        }
-      });
-
-      if (job.cmd === 'ask') {
-        state.lastAskFinishedAt = Date.now();
-        state.asksCompleted += 1;
-        refreshDailyCounter();
-        state.dailyAsks += 1;
-      }
-      job.resolve(result);
-      await sleep(150);
+      minWakeMs = Math.min(minWakeMs, Math.min(250, 20000 - waited));
+      continue;
     }
-  } catch (e) {
-    log('pump error', e);
-  } finally {
-    pumping = false;
-    if (state.queue.length) setTimeout(pump, 0);
+
+    const desiredProvider = normalizeProvider(job.payload && job.payload.provider, 'gemini') || 'gemini';
+    let sel = selectSessionForProvider(desiredProvider, {
+      isAsk,
+      excludePairs: null,
+      allowUnadvertisedFallback: job.fallbackProviders.length === 0,
+    });
+
+    // If primary provider has zero advertising sessions and fallbackProviders ARE configured,
+    // allow immediate routing to the first available fallbackProvider if no session advertises desiredProvider
+    let chosenProvider = desiredProvider;
+    if (!sel.session && sel.reason === 'no_matching_provider' && isAsk && job.fallbackProviders.length > 0) {
+      for (const fb of job.fallbackProviders) {
+        const fbSel = selectSessionForProvider(fb, { isAsk, excludePairs: null, allowUnadvertisedFallback: false });
+        if (fbSel.session) {
+          sel = fbSel;
+          chosenProvider = fb;
+          if (job.meta) {
+            const preFailover = {
+              fromProvider: desiredProvider,
+              fromSessionId: null,
+              toProvider: fb,
+              toSessionId: fbSel.session.sessionId,
+              reasonCode: 'NO_PROVIDER_TAB',
+              reasonMessage: `No connected browser session has an active ${desiredProvider} tab`,
+              at: Date.now(),
+            };
+            if (job.meta.taskId) {
+              taskStore.recordTaskFailover(job.meta.taskId, preFailover, fb, fbSel.session.sessionId);
+            }
+          }
+          break;
+        }
+        if (fbSel.reason === 'busy' || fbSel.reason === 'pacing') {
+          sel = fbSel;
+          break;
+        }
+      }
+      // If still no session advertises any provider in the chain (e.g. browser has 0 provider tabs open yet), fall back to any idle session
+      if (!sel.session && sel.reason === 'no_matching_provider') {
+        sel = selectSessionForProvider(desiredProvider, { isAsk, excludePairs: null, allowUnadvertisedFallback: true });
+      }
+    }
+
+    if (sel.session) {
+      state.queue.splice(i, 1);
+      i--;
+      sel.session.busy = true;
+      runJobOnPool(job, sel.session, chosenProvider);
+      continue;
+    }
+
+    if (sel.minWaitMs > 0) {
+      minWakeMs = Math.min(minWakeMs, sel.minWaitMs);
+    }
+  }
+
+  if (state.queue.length > 0 && Number.isFinite(minWakeMs)) {
+    schedulePump(Math.max(15, minWakeMs));
   }
 }
 
-function submitAsyncTask(body, { forcedWorker = null, forceFollowup = false } = {}) {
+async function submitAsyncTask(body, { forcedWorker = null, forceFollowup = false } = {}) {
   const prompt = typeof body.prompt === 'string' ? body.prompt : '';
   if (!prompt.trim()) {
     return { status: 400, body: { ok: false, error: { code: 'EMPTY_PROMPT', message: 'prompt 为空' } } };
@@ -976,20 +1449,75 @@ function submitAsyncTask(body, { forcedWorker = null, forceFollowup = false } = 
     return { status: 429, body: { ok: false, error: { code: 'QUEUE_FULL', message: '中继队列已满，请稍后再试' } } };
   }
 
-  const requestedWorkerId = forcedWorker
+  let requestedWorkerId = forcedWorker
     ? forcedWorker.workerId
     : (typeof body.workerId === 'string' && body.workerId.trim() ? body.workerId.trim() : undefined);
   const existingWorker = forcedWorker || (requestedWorkerId ? taskStore.getWorker(requestedWorkerId) : null);
 
-  const fallbackProvider = (existingWorker && existingWorker.provider) || 'gemini';
-  const provider = normalizeProvider(body.provider, fallbackProvider);
+  const defaultProvider = (existingWorker && existingWorker.provider) || 'gemini';
+  const provider = normalizeProvider(body.provider, defaultProvider);
   if (!provider) {
-    return { status: 400, body: { ok: false, error: { code: 'INVALID_PROVIDER', message: 'provider 必须是 gemini 或 chatgpt' } } };
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error: {
+          code: 'INVALID_PROVIDER',
+          message: `provider 必须是 ${SUPPORTED_PROVIDERS.join(' / ')}`,
+        },
+      },
+    };
+  }
+
+  const fbCheck = normalizeFallbackProviders(body.fallbackProviders, provider);
+  if (!fbCheck.ok) {
+    return { status: 400, body: { ok: false, error: fbCheck.error } };
+  }
+
+  let requestedMode;
+  if (body.mode !== undefined && body.mode !== null && body.mode !== '') {
+    requestedMode = normalizeMode(body.mode, null);
+    if (!requestedMode) {
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          error: {
+            code: 'INVALID_MODE',
+            message: `mode 必须是 ${SUPPORTED_MODES.join(' / ')}`,
+          },
+        },
+      };
+    }
   }
 
   const attCheck = validateAttachments(body.attachments);
   if (!attCheck.ok) {
     return { status: attCheck.status, body: { ok: false, error: attCheck.error } };
+  }
+
+  // Relay-native managed git worktree creation when createWorktree: true and worktree is not pre-supplied
+  let resolvedWorktreeInput = forceFollowup ? undefined : body.worktree;
+  let resolvedBranchInput = forceFollowup ? undefined : body.branch;
+  let managedWorktreeId;
+  if (!forceFollowup && body.createWorktree === true && (!resolvedWorktreeInput || !String(resolvedWorktreeInput).trim())) {
+    const wtRes = await createManagedWorktree({
+      repo: body.repo,
+      workerId: requestedWorkerId,
+      branch: resolvedBranchInput,
+      worktree: undefined,
+      stateDir: STATE_DIR,
+      taskStore,
+    });
+    if (!wtRes.ok) {
+      return { status: wtRes.status || 400, body: { ok: false, error: wtRes.error } };
+    }
+    resolvedWorktreeInput = wtRes.data.path;
+    resolvedBranchInput = wtRes.data.branch;
+    managedWorktreeId = wtRes.data.id;
+    if (!requestedWorkerId && wtRes.data.workerId) {
+      requestedWorkerId = wtRes.data.workerId;
+    }
   }
 
   let explicitNewChat = false;
@@ -1028,10 +1556,13 @@ function submitAsyncTask(body, { forcedWorker = null, forceFollowup = false } = 
     prompt,
     workerId: requestedWorkerId,
     provider,
+    fallbackProviders: fbCheck.list,
     model: requestedModel,
     thinkingLevel: requestedThinkingLevel,
-    worktree: forceFollowup ? undefined : body.worktree,
-    branch: forceFollowup ? undefined : body.branch,
+    mode: requestedMode,
+    worktree: resolvedWorktreeInput,
+    branch: resolvedBranchInput,
+    managedWorktreeId,
     doneMarker: body.doneMarker,
     resultFile: body.resultFile,
     promptPrefix,
@@ -1045,6 +1576,7 @@ function submitAsyncTask(body, { forcedWorker = null, forceFollowup = false } = 
     provider,
     model: task.model || undefined,
     thinkingLevel: task.thinkingLevel || undefined,
+    mode: task.mode || undefined,
     timeoutMs,
     newChat,
     chatUrl,
@@ -1054,28 +1586,40 @@ function submitAsyncTask(body, { forcedWorker = null, forceFollowup = false } = 
     autoAllow: body.autoAllow !== false,
   };
 
-  enqueue('ask', payload, timeoutMs, {
+  const jobMeta = {
     taskId: task.taskId,
     workerId: task.workerId,
     explicitNewChat,
     attachmentMeta: attCheck.items,
-    onStart: (job) => {
+    onStart: (job, session, activeProvider) => {
       if (!job.meta.explicitNewChat && !job.payload.chatUrl) {
         const w = taskStore.getWorker(job.meta.workerId);
-        if (w && w.geminiUrl) {
+        if (w && w.geminiUrl && (!w.provider || w.provider === activeProvider)) {
           job.payload.chatUrl = w.geminiUrl;
           job.payload.newChat = false;
         }
       }
-      if (job.meta.attachmentMeta && job.meta.attachmentMeta.length) {
+      if (job.meta.attachmentMeta && job.meta.attachmentMeta.length && !job.payload.attachments) {
         job.payload.attachments = encodeAttachmentsForExt(job.meta.attachmentMeta);
       }
-      taskStore.markRunning(job.meta.taskId);
+      taskStore.markRunning(job.meta.taskId, {
+        sessionId: session ? session.sessionId : null,
+        provider: activeProvider,
+      });
     },
-  }).then((result) => {
+  };
+
+  enqueue('ask', payload, timeoutMs, jobMeta, fbCheck.list).then((result) => {
     const currentTask = taskStore.getTask(task.taskId);
     if (currentTask && currentTask.status === 'cancelled') return;
-    taskStore.completeTask(task.taskId, result);
+    const latestHistory = Array.isArray(currentTask && currentTask.failoverHistory) && currentTask.failoverHistory.length > 0
+      ? currentTask.failoverHistory
+      : jobMeta.failoverHistory;
+    taskStore.completeTask(task.taskId, result, {
+      provider: jobMeta.finalProvider,
+      sessionId: jobMeta.finalSessionId,
+      failoverHistory: latestHistory,
+    });
   }).catch((err) => {
     log('async task handler error', task.taskId, err);
     const currentTask = taskStore.getTask(task.taskId);
@@ -1095,12 +1639,15 @@ function submitAsyncTask(body, { forcedWorker = null, forceFollowup = false } = 
         taskId: task.taskId,
         workerId: task.workerId,
         provider: task.provider,
+        fallbackProviders: task.fallbackProviders,
         model: task.model,
         thinkingLevel: task.thinkingLevel,
+        mode: task.mode,
         status: 'queued',
         resultFile: task.resultFile,
         doneMarker: task.doneMarker,
         worktree: task.worktree,
+        worktreeId: task.managedWorktreeId,
         branch: task.branch,
         attachments: task.attachments,
       },
@@ -1109,25 +1656,100 @@ function submitAsyncTask(body, { forcedWorker = null, forceFollowup = false } = 
 }
 
 // ---------------------------------------------------------------------------
-// HTTP API
+// Security Helpers & HTTP API
 // ---------------------------------------------------------------------------
+function safeTokenEqual(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string' || !provided || !expected) return false;
+  const a = crypto.createHash('sha256').update(provided, 'utf8').digest();
+  const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function isExtensionOrigin(originStr) {
+  if (typeof originStr !== 'string') return false;
+  return /^(chrome-extension|moz-extension):\/\/[^\s/]+$/i.test(originStr.trim());
+}
+
+function isAllowedLoopbackOrExtOrigin(originStr, port = PORT) {
+  if (typeof originStr !== 'string') return false;
+  const trimmed = originStr.trim();
+  if (!trimmed) return false;
+  if (isExtensionOrigin(trimmed)) return true;
+  const lower = trimmed.toLowerCase();
+  return (
+    lower === `http://127.0.0.1:${port}` ||
+    lower === `http://localhost:${port}` ||
+    lower === `http://[::1]:${port}`
+  );
+}
+
+function isJsonContentTypeHeader(ctHeader) {
+  if (typeof ctHeader !== 'string') return false;
+  return ctHeader.trim().toLowerCase().startsWith('application/json');
+}
+
+function checkMutatingContentTypeGuard(req) {
+  const method = String(req.method || 'GET').toUpperCase();
+  if (method !== 'POST' && method !== 'PUT' && method !== 'DELETE') {
+    return { ok: true };
+  }
+  const rawCt = req.headers['content-type'];
+  const ct = Array.isArray(rawCt) ? rawCt[0] : rawCt;
+  if (ct !== undefined && String(ct).trim() !== '') {
+    if (!isJsonContentTypeHeader(String(ct))) {
+      return {
+        ok: false,
+        status: 415,
+        error: { code: 'INVALID_CONTENT_TYPE', message: 'Content-Type must be application/json' },
+      };
+    }
+    return { ok: true };
+  }
+  // No Content-Type header: allow non-browser CLI/Node calls (note: Node undici fetch sets sec-fetch-mode: cors without origin/sec-fetch-site),
+  // while rejecting all browser requests (which carry Origin, Sec-Fetch-Site, or non-cors Sec-Fetch-Mode like no-cors/navigate).
+  const sfm = String(req.headers['sec-fetch-mode'] || '').trim().toLowerCase();
+  if (
+    req.headers.origin !== undefined ||
+    req.headers['sec-fetch-site'] !== undefined ||
+    (sfm !== '' && sfm !== 'cors')
+  ) {
+    return {
+      ok: false,
+      status: 415,
+      error: { code: 'INVALID_CONTENT_TYPE', message: 'Content-Type must be application/json' },
+    };
+  }
+  return { ok: true };
+}
+
 function sendJson(res, status, obj) {
   const body = Buffer.from(JSON.stringify(obj), 'utf8');
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': body.length,
     'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
   });
   res.end(body);
 }
 
 function readJson(req) {
   return new Promise((resolve, reject) => {
+    const rawCt = req.headers['content-type'];
+    const ct = Array.isArray(rawCt) ? rawCt[0] : rawCt;
+    if (ct !== undefined && String(ct).trim() !== '' && !isJsonContentTypeHeader(String(ct))) {
+      reject(Object.assign(new Error('Content-Type must be application/json'), { statusCode: 415, code: 'INVALID_CONTENT_TYPE' }));
+      return;
+    }
     let size = 0;
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > MAX_BODY_BYTES) { reject(new Error('请求体过大')); req.destroy(); return; }
+      if (size > MAX_BODY_BYTES) {
+        reject(Object.assign(new Error('请求体过大'), { statusCode: 413 }));
+        req.destroy();
+        return;
+      }
       chunks.push(c);
     });
     req.on('end', () => {
@@ -1146,13 +1768,69 @@ function hostAllowed(req) {
 
 function tokenAllowed(req) {
   if (!TOKEN) return true;
-  if (req.headers['x-bridge-token'] === TOKEN) return true;
-  return req.headers.authorization === 'Bearer ' + TOKEN;
+  const xBridge = req.headers['x-bridge-token'];
+  if (typeof xBridge === 'string' && safeTokenEqual(xBridge.trim(), TOKEN)) return true;
+  const xApiKey = req.headers['x-api-key'];
+  if (typeof xApiKey === 'string' && safeTokenEqual(xApiKey.trim(), TOKEN)) return true;
+  const auth = req.headers.authorization;
+  if (typeof auth === 'string') {
+    const m = auth.match(/^\s*Bearer\s+(.+?)\s*$/i);
+    if (m && safeTokenEqual(m[1], TOKEN)) return true;
+  }
+  return false;
 }
+
+const gatewayHandler = createGatewayHandler({
+  taskStore,
+  submitGatewayTask: (taskBody) => submitAsyncTask(taskBody),
+  readJson,
+  sendJson,
+  defaultTimeoutMs: DEFAULT_TASK_TIMEOUT_MS,
+});
 
 const server = http.createServer(async (req, res) => {
   try {
-    if (!hostAllowed(req)) { sendJson(res, 403, { ok: false, error: { code: 'FORBIDDEN_HOST', message: '仅接受本机回环地址访问' } }); return; }
+    if (!hostAllowed(req)) {
+      sendJson(res, 403, { ok: false, error: { code: 'FORBIDDEN_HOST', message: '仅接受本机回环地址访问' } });
+      return;
+    }
+
+    // 1. P0 Loopback Origin & Sec-Fetch-Site CSRF Guard
+    const rawOrigin = req.headers.origin;
+    const originStr = rawOrigin !== undefined
+      ? (Array.isArray(rawOrigin) ? rawOrigin[0] : String(rawOrigin)).trim()
+      : undefined;
+    if (originStr !== undefined && !isAllowedLoopbackOrExtOrigin(originStr, PORT)) {
+      sendJson(res, 403, { ok: false, error: { code: 'FORBIDDEN_ORIGIN', message: 'Cross-origin request blocked' } });
+      return;
+    }
+    const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+    if (secFetchSite === 'cross-site' && !isExtensionOrigin(originStr || '')) {
+      sendJson(res, 403, { ok: false, error: { code: 'FORBIDDEN_ORIGIN', message: 'Cross-origin request blocked' } });
+      return;
+    }
+
+    if (req.method === 'OPTIONS') {
+      const headers = {
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Bridge-Token, X-Api-Key, X-Worker-Id',
+      };
+      if (originStr && isAllowedLoopbackOrExtOrigin(originStr, PORT)) {
+        headers['Access-Control-Allow-Origin'] = originStr;
+        headers.Vary = 'Origin';
+      }
+      res.writeHead(204, headers);
+      res.end();
+      return;
+    }
+
+    // 2. P0 Strict Content-Type Guard on all mutating HTTP methods
+    const ctCheck = checkMutatingContentTypeGuard(req);
+    if (!ctCheck.ok) {
+      sendJson(res, ctCheck.status, { ok: false, error: ctCheck.error });
+      return;
+    }
 
     const url = new URL(req.url, 'http://127.0.0.1');
     const pathname = url.pathname;
@@ -1169,28 +1847,81 @@ const server = http.createServer(async (req, res) => {
         'content-type': 'text/html; charset=utf-8',
         'content-length': buf.length,
         'cache-control': 'no-store',
+        'x-frame-options': 'DENY',
+        'x-content-type-options': 'nosniff',
       });
       res.end(buf);
       return;
     }
 
-    if (!tokenAllowed(req)) { sendJson(res, 401, { ok: false, error: { code: 'UNAUTHORIZED', message: '缺少或错误的访问令牌（GB_TOKEN）' } }); return; }
+    if (!tokenAllowed(req)) {
+      sendJson(res, 401, {
+        ok: false,
+        error: {
+          code: 'UNAUTHORIZED',
+          type: 'authentication_error',
+          message: '缺少或错误的访问令牌（GB_TOKEN）',
+        },
+      });
+      return;
+    }
+
+    // 3. Local OpenAI & Anthropic Compatible /v1 Gateway
+    if (await gatewayHandler(req, res, pathname)) {
+      return;
+    }
 
     if (req.method === 'GET' && pathname === '/status') {
       refreshDailyCounter();
-      const connected = !!state.ext;
+      const sessionsList = Array.from(state.sessions.values());
+      const connected = sessionsList.length > 0;
+      const primary = sessionsList[0] || null;
+      const runningSession = sessionsList.find((s) => s.current) || null;
+      const extensionSessions = sessionsList.map((s) => ({
+        sessionId: s.sessionId,
+        connectedAt: s.connectedAt,
+        remote: s.remote,
+        hello: s.hello,
+        version: (s.hello && s.hello.version) || null,
+        availableProviders: s.availableProviders,
+        busy: !!s.busy,
+        current: s.current
+          ? { id: s.current.id, cmd: s.current.cmd, taskId: s.current.taskId, startedAt: s.current.startedAt }
+          : null,
+        lastAskStartedAt: s.lastAskStartedAt || null,
+        lastAskFinishedAt: s.lastAskFinishedAt || null,
+        asksCompleted: s.asksCompleted || 0,
+      }));
+
       sendJson(res, 200, {
         ok: true,
         data: {
           version: VERSION,
           port: PORT,
           extensionConnected: connected,
-          extension: connected ? { connectedAt: state.extInfo.connectedAt, hello: state.extInfo.hello } : null,
-          current: state.current ? { id: state.current.id, cmd: state.current.cmd, startedAt: state.current.startedAt } : null,
+          extension: primary
+            ? {
+              sessionId: primary.sessionId,
+              connectedAt: primary.connectedAt,
+              hello: primary.hello,
+              availableProviders: primary.availableProviders,
+              busy: !!primary.busy,
+            }
+            : null,
+          extensionSessions,
+          current: runningSession && runningSession.current
+            ? {
+              id: runningSession.current.id,
+              cmd: runningSession.current.cmd,
+              startedAt: runningSession.current.startedAt,
+              sessionId: runningSession.sessionId,
+            }
+            : null,
           queueLength: state.queue.length,
-          activeTaskId: (state.current && state.current.taskId) || null,
+          activeTaskId: (runningSession && runningSession.current && runningSession.current.taskId) || null,
           queuedTaskCount: state.queue.filter((j) => j.meta && j.meta.taskId).length,
           workerCount: taskStore.workerCount(),
+          worktreeCount: taskStore.listWorktrees().length,
           lastAskStartedAt: state.lastAskStartedAt || null,
           lastAskFinishedAt: state.lastAskFinishedAt || null,
           asksCompleted: state.asksCompleted,
@@ -1206,6 +1937,8 @@ const server = http.createServer(async (req, res) => {
           remoteMcpRunning: isRemoteMcpRunning(),
           remoteMcpReadOnly: !!settings.remoteMcpReadOnly,
           supportedProviders: SUPPORTED_PROVIDERS,
+          supportedModes: SUPPORTED_MODES,
+          gatewayBaseUrl: `http://127.0.0.1:${PORT}/v1`,
           tokenRequired: !!TOKEN,
         },
       });
@@ -1219,7 +1952,11 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/config') {
       let body;
-      try { body = await readJson(req); } catch (e) { sendJson(res, 400, { ok: false, error: { code: 'BAD_REQUEST', message: String(e.message || e) } }); return; }
+      try { body = await readJson(req); } catch (e) {
+        const status = e && e.statusCode ? e.statusCode : 400;
+        sendJson(res, status, { ok: false, error: { code: (e && e.code) || 'BAD_REQUEST', message: String(e.message || e) } });
+        return;
+      }
       const result = applyConfigPatch(body);
       if (!result.ok) { sendJson(res, 400, result); return; }
       sendJson(res, 200, result);
@@ -1232,7 +1969,32 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/remote-mcp/start') {
-      try { await readJson(req); } catch (_) { /* body optional */ }
+      let body = {};
+      try { body = await readJson(req); } catch (_) { /* body optional */ }
+      if (body && typeof body === 'object' && !Array.isArray(body)) {
+        let changed = false;
+        const rawPort = body.remoteMcpPort !== undefined ? body.remoteMcpPort : body.port;
+        if (rawPort !== undefined) {
+          const p = Number(rawPort);
+          if (Number.isInteger(p) && p >= 1 && p <= 65535) {
+            settings.remoteMcpPort = p;
+            changed = true;
+          }
+        }
+        const rawWs = body.workspaceDir !== undefined ? body.workspaceDir : body.workspace;
+        if (typeof rawWs === 'string' && rawWs.trim()) {
+          settings.workspaceDir = path.resolve(rawWs.trim());
+          changed = true;
+        }
+        const rawRo = body.remoteMcpReadOnly !== undefined ? body.remoteMcpReadOnly : body.readOnly;
+        if (typeof rawRo === 'boolean') {
+          settings.remoteMcpReadOnly = rawRo;
+          changed = true;
+        }
+        if (changed) {
+          taskStore.updateSettings(settings);
+        }
+      }
       const resp = await startRemoteMcp();
       sendJson(res, resp.status, resp.body);
       return;
@@ -1342,6 +2104,7 @@ const server = http.createServer(async (req, res) => {
 
     const deleteProjectMatch = req.method === 'DELETE' ? pathname.match(/^\/projects\/([^/]+)$/) : null;
     if (deleteProjectMatch) {
+      try { await readJson(req); } catch (_) { /* body optional */ }
       const name = decodeURIComponent(deleteProjectMatch[1]);
       const idx = settings.workspaceProjects.findIndex((p) => p.name === name);
       if (idx === -1) {
@@ -1355,6 +2118,47 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // -----------------------------------------------------------------------
+    // Managed Git Worktree Lifecycle API
+    // -----------------------------------------------------------------------
+    if (req.method === 'GET' && pathname === '/worktrees') {
+      const wtList = await listManagedWorktrees({ taskStore });
+      sendJson(res, wtList.status, { ok: true, data: wtList.data });
+      return;
+    }
+
+    const wtDiffMatch = req.method === 'GET' ? pathname.match(/^\/worktrees\/([^/]+)\/diff$/) : null;
+    if (wtDiffMatch) {
+      const id = decodeURIComponent(wtDiffMatch[1]);
+      const diffRes = await getManagedWorktreeDiff({ id, taskStore });
+      sendJson(res, diffRes.status, diffRes.ok ? { ok: true, data: diffRes.data } : { ok: false, error: diffRes.error });
+      return;
+    }
+
+    const wtMergeMatch = req.method === 'POST' ? pathname.match(/^\/worktrees\/([^/]+)\/merge$/) : null;
+    if (wtMergeMatch) {
+      let body = {};
+      try { body = await readJson(req); } catch (_) { /* body optional */ }
+      const id = decodeURIComponent(wtMergeMatch[1]);
+      const mergeRes = await mergeManagedWorktree({ id, options: body || {}, taskStore });
+      sendJson(res, mergeRes.status, mergeRes.ok ? { ok: true, data: mergeRes.data } : { ok: false, error: mergeRes.error });
+      return;
+    }
+
+    const wtDeleteMatch = req.method === 'DELETE' ? pathname.match(/^\/worktrees\/([^/]+)$/) : null;
+    if (wtDeleteMatch) {
+      let body = {};
+      try { body = await readJson(req); } catch (_) { /* body optional */ }
+      const id = decodeURIComponent(wtDeleteMatch[1]);
+      const deleteBranch = url.searchParams.get('deleteBranch') === 'true' || Boolean(body && body.deleteBranch === true);
+      const delRes = await removeManagedWorktree({ id, deleteBranch, stateDir: STATE_DIR, taskStore });
+      sendJson(res, delRes.status, delRes.ok ? { ok: true, data: delRes.data } : { ok: false, error: delRes.error });
+      return;
+    }
+
+    // -----------------------------------------------------------------------
+    // Synchronous /ask, /probe, /cleanup, /permission
+    // -----------------------------------------------------------------------
     if (req.method === 'POST' && pathname === '/ask') {
       let body;
       try { body = await readJson(req); } catch (e) { sendJson(res, 400, { ok: false, error: { code: 'BAD_REQUEST', message: String(e.message || e) } }); return; }
@@ -1372,7 +2176,23 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const provider = normalizeProvider(body.provider, 'gemini');
-      if (!provider) { sendJson(res, 400, { ok: false, error: { code: 'INVALID_PROVIDER', message: 'provider 必须是 gemini 或 chatgpt' } }); return; }
+      if (!provider) {
+        sendJson(res, 400, { ok: false, error: { code: 'INVALID_PROVIDER', message: `provider 必须是 ${SUPPORTED_PROVIDERS.join(' / ')}` } });
+        return;
+      }
+      const fbCheck = normalizeFallbackProviders(body.fallbackProviders, provider);
+      if (!fbCheck.ok) {
+        sendJson(res, 400, { ok: false, error: fbCheck.error });
+        return;
+      }
+      let mode;
+      if (body.mode !== undefined && body.mode !== null && body.mode !== '') {
+        mode = normalizeMode(body.mode, null);
+        if (!mode) {
+          sendJson(res, 400, { ok: false, error: { code: 'INVALID_MODE', message: `mode 必须是 ${SUPPORTED_MODES.join(' / ')}` } });
+          return;
+        }
+      }
       const attCheck = validateAttachments(body.attachments);
       if (!attCheck.ok) { sendJson(res, attCheck.status, { ok: false, error: attCheck.error }); return; }
       const timeoutMs = clamp(Number(body.timeoutMs) || DEFAULT_TIMEOUT_MS, 5000, 600000);
@@ -1381,6 +2201,7 @@ const server = http.createServer(async (req, res) => {
         provider,
         model: (typeof body.model === 'string' && body.model.trim()) ? body.model.trim().slice(0, 100) : undefined,
         thinkingLevel: (typeof body.thinkingLevel === 'string' && body.thinkingLevel.trim()) ? body.thinkingLevel.trim().slice(0, 50) : undefined,
+        mode,
         timeoutMs,
         newChat: body.newChat === true,
         newTab: body.newTab === true,
@@ -1389,7 +2210,7 @@ const server = http.createServer(async (req, res) => {
         stableMs: body.stableMs != null ? Number(body.stableMs) : undefined,
       };
       if (attCheck.items.length) payload.attachments = encodeAttachmentsForExt(attCheck.items);
-      const result = await enqueue('ask', payload, timeoutMs);
+      const result = await enqueue('ask', payload, timeoutMs, null, fbCheck.list);
       sendJson(res, 200, result);
       return;
     }
@@ -1398,11 +2219,16 @@ const server = http.createServer(async (req, res) => {
       let pb = {};
       try { pb = await readJson(req); } catch (_) { /* body optional */ }
       const provider = normalizeProvider(pb && pb.provider, 'gemini');
-      if (!provider) { sendJson(res, 400, { ok: false, error: { code: 'INVALID_PROVIDER', message: 'provider 必须是 gemini 或 chatgpt' } }); return; }
+      if (!provider) {
+        sendJson(res, 400, { ok: false, error: { code: 'INVALID_PROVIDER', message: `provider 必须是 ${SUPPORTED_PROVIDERS.join(' / ')}` } });
+        return;
+      }
+      const wantModels = !!(pb && (pb.probeModelMenu || pb.probeModels));
       const result = await enqueue('probe', {
         provider,
         newTab: !!(pb && pb.newTab),
-        probeModelMenu: !!(pb && pb.probeModelMenu),
+        probeModelMenu: wantModels,
+        probeModels: wantModels,
       }, 45000);
       sendJson(res, 200, result);
       return;
@@ -1416,8 +2242,6 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && (pathname === '/permission' || pathname === '/click-permission')) {
-      // Explicit click of a permission-prompt button (always / allow / once / deny) in the current Gemini tab.
-      // Requires confirm:true; never queued as an "ask" and never subject to ask pacing/quota.
       let body;
       try { body = await readJson(req); } catch (e) { sendJson(res, 400, { ok: false, error: { code: 'BAD_REQUEST', message: String((e && e.message) || e) } }); return; }
       const option = String((body && body.option) || '').toLowerCase();
@@ -1428,10 +2252,13 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // -----------------------------------------------------------------------
+    // Async Tasks & Workers API (+ SSE /tasks/:id/stream)
+    // -----------------------------------------------------------------------
     if (req.method === 'POST' && pathname === '/tasks') {
       let body;
       try { body = await readJson(req); } catch (e) { sendJson(res, 400, { ok: false, error: { code: 'BAD_REQUEST', message: String((e && e.message) || e) } }); return; }
-      const resp = submitAsyncTask(body || {});
+      const resp = await submitAsyncTask(body || {});
       sendJson(res, resp.status, resp.body);
       return;
     }
@@ -1445,6 +2272,7 @@ const server = http.createServer(async (req, res) => {
 
     const cancelMatch = req.method === 'POST' ? pathname.match(/^\/tasks\/([^/]+)\/cancel$/) : null;
     if (cancelMatch) {
+      try { await readJson(req); } catch (_) { /* body optional */ }
       const taskId = decodeURIComponent(cancelMatch[1]);
       const task = taskStore.getTask(taskId);
       if (!task) {
@@ -1465,6 +2293,86 @@ const server = http.createServer(async (req, res) => {
       const updated = taskStore.markCancelled(taskId);
       removed.resolve({ ok: false, error: { code: 'CANCELLED', message: '任务已取消' } });
       sendJson(res, 200, { ok: true, data: updated });
+      return;
+    }
+
+    const streamTaskMatch = req.method === 'GET' ? pathname.match(/^\/tasks\/([^/]+)\/stream$/) : null;
+    if (streamTaskMatch) {
+      const taskId = decodeURIComponent(streamTaskMatch[1]);
+      const existing = taskStore.getTask(taskId, { refreshResult: true });
+      if (!existing) {
+        sendJson(res, 404, { ok: false, error: { code: 'TASK_NOT_FOUND', message: '任务不存在: ' + taskId } });
+        return;
+      }
+
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+      if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+      const writeSse = (eventName, payloadObj) => {
+        if (res.writableEnded || res.destroyed) return;
+        res.write(`event: ${eventName}\ndata: ${JSON.stringify(payloadObj)}\n\n`);
+      };
+
+      if (existing.progress) {
+        writeSse('progress', {
+          taskId: existing.taskId,
+          status: existing.status,
+          ...existing.progress,
+          progress: existing.progress,
+        });
+      }
+
+      if (taskStore.isTerminalStatus(existing.status)) {
+        writeSse('done', {
+          ok: existing.status === 'done',
+          ...existing,
+          data: existing,
+        });
+        res.end();
+        return;
+      }
+
+      const keepalive = setInterval(() => {
+        if (!res.writableEnded && !res.destroyed) {
+          res.write(': keepalive\n\n');
+        }
+      }, 15000);
+      if (keepalive.unref) keepalive.unref();
+
+      let unsubscribe = () => {};
+      const cleanup = () => {
+        clearInterval(keepalive);
+        unsubscribe();
+      };
+
+      unsubscribe = taskStore.subscribeTask(taskId, (evt) => {
+        if (!evt) return;
+        if (evt.type === 'progress' && evt.progress) {
+          writeSse('progress', {
+            taskId,
+            status: (evt.task && evt.task.status) || 'running',
+            ...evt.progress,
+            progress: evt.progress,
+          });
+        } else if (evt.type === 'done') {
+          const latest = taskStore.getTask(taskId, { refreshResult: true }) || evt.task;
+          writeSse('done', {
+            ok: latest && latest.status === 'done',
+            ...latest,
+            data: latest,
+          });
+          cleanup();
+          if (!res.writableEnded && !res.destroyed) res.end();
+        }
+      });
+
+      req.on('close', cleanup);
+      res.on('close', cleanup);
       return;
     }
 
@@ -1527,7 +2435,7 @@ const server = http.createServer(async (req, res) => {
       }
       let body;
       try { body = await readJson(req); } catch (e) { sendJson(res, 400, { ok: false, error: { code: 'BAD_REQUEST', message: String((e && e.message) || e) } }); return; }
-      const resp = submitAsyncTask(body || {}, { forcedWorker: worker, forceFollowup: true });
+      const resp = await submitAsyncTask(body || {}, { forcedWorker: worker, forceFollowup: true });
       sendJson(res, resp.status, resp.body);
       return;
     }
@@ -1554,11 +2462,45 @@ const server = http.createServer(async (req, res) => {
 server.on('upgrade', (req, socket) => {
   try {
     const url = new URL(req.url, 'http://127.0.0.1');
-    if (url.pathname !== '/ws') { socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
-    if (!hostAllowed(req)) { socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
-    if (TOKEN && url.searchParams.get('token') !== TOKEN) { socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
+    if (url.pathname !== '/ws') {
+      socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    if (!hostAllowed(req)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    const rawOrigin = req.headers.origin;
+    if (rawOrigin !== undefined) {
+      const originStr = Array.isArray(rawOrigin) ? rawOrigin[0] : String(rawOrigin);
+      if (!isAllowedLoopbackOrExtOrigin(originStr, PORT)) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+    }
+    const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+    if (secFetchSite === 'cross-site') {
+      const originStr = rawOrigin !== undefined ? (Array.isArray(rawOrigin) ? rawOrigin[0] : String(rawOrigin)) : '';
+      if (!isExtensionOrigin(originStr)) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+    }
+    if (TOKEN && !safeTokenEqual(url.searchParams.get('token') || '', TOKEN)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     const key = req.headers['sec-websocket-key'];
-    if (!key) { socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
+    if (!key) {
+      socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     socket.write(
       'HTTP/1.1 101 Switching Protocols\r\n' +
       'Upgrade: websocket\r\n' +
@@ -1575,7 +2517,9 @@ server.on('upgrade', (req, socket) => {
 
 server.on('error', (e) => {
   if (e && e.code === 'EADDRINUSE') {
-    console.error('端口 ' + PORT + ' 已被占用。请先停止占用该端口的进程，或设置 GB_PORT 使用其他端口（扩展弹窗里的中继地址要同步修改）。');
+    console.error(
+      `端口 ${PORT} 已被占用。请运行 "node scripts/setup.mjs" 自动发现空闲端口并同步写入 extension/relay-defaults.json（浏览器扩展将自动读取并重连），或停止占用该端口的进程 / 设置 GB_PORT。`
+    );
   } else {
     console.error('服务启动失败:', e);
   }
@@ -1585,12 +2529,13 @@ server.on('error', (e) => {
 server.listen(PORT, HOST, () => {
   console.log('Gemini Bridge relay v' + VERSION);
   console.log('  Web UI   : http://' + HOST + ':' + PORT + '/');
-  console.log('  HTTP API : http://' + HOST + ':' + PORT + '  (GET /status, GET|POST /config, GET|POST|DELETE /projects, GET /remote-mcp/audit, POST /remote-mcp/start|stop, POST /tasks, GET /tasks/:id/wait, POST /ask, POST /probe)');
+  console.log('  HTTP API : http://' + HOST + ':' + PORT + '  (GET /status, GET|POST /config, GET|POST|DELETE /projects, GET|POST|DELETE /worktrees, POST /tasks, GET /tasks/:id/wait|stream, POST /ask, POST /probe)');
+  console.log('  Gateway  : http://' + HOST + ':' + PORT + '/v1  (GET /v1/models, POST /v1/chat/completions, POST /v1/messages)');
   console.log('  Extension: ws://' + HOST + ':' + PORT + '/ws');
   console.log('  Pacing   : ask interval ' + settings.minIntervalMs + 'ms + random 0..' + settings.jitterMs + 'ms, daily limit ' + (settings.dailyLimit > 0 ? settings.dailyLimit : 'unlimited'));
   console.log('  Workspace: ' + settings.workspaceDir + ' (remote-mcp port ' + settings.remoteMcpPort + ', mode ' + (settings.remoteMcpReadOnly ? 'READ-ONLY' : 'FULL ACCESS') + ')');
-  console.log('  Token    : ' + (TOKEN ? 'required (GB_TOKEN)' : 'not set (loopback only)'));
-  console.log('等待浏览器扩展连接…（在 Edge 的 edge://extensions 或 Chrome 的 chrome://extensions 加载 extension 目录后会自动连上）');
+  console.log('  Token    : ' + (TOKEN ? 'required (GB_TOKEN)' : 'not set (loopback + Origin/CSRF guarded)'));
+  console.log('等待浏览器扩展连接…（支持多浏览器配置会话池与自动故障转移：Gemini / ChatGPT / Claude / DeepSeek / Kimi / Grok）');
 });
 
 function shutdown() {
@@ -1598,12 +2543,10 @@ function shutdown() {
   tunnelManager.killSync();
   killRemoteMcpSync();
   server.close();
-  process.exit(0);
+  for (const s of state.sessions.values()) {
+    try { s.ws.close(1001, 'relay shutting down'); } catch (_) { /* ignore */ }
+  }
+  setTimeout(() => process.exit(0), 200).unref();
 }
-
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
-process.on('exit', () => {
-  tunnelManager.killSync();
-  killRemoteMcpSync();
-});

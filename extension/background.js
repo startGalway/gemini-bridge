@@ -1,43 +1,141 @@
 'use strict';
 
 // Gemini Bridge - MV3 service worker (works in Edge and Chrome).
-// Maintains a WebSocket to the local relay (ws://127.0.0.1:8765/ws) and forwards
-// commands to the content script running inside the user's real Gemini tab.
+// Maintains a WebSocket to the local relay (ws://127.0.0.1:8765/ws) with persistent
+// multi-session identity, multi-provider tab discovery, and real-time progress forwarding.
 
 const DEFAULT_RELAY = 'ws://127.0.0.1:8765/ws';
 const CANDIDATE_RELAY_PORTS = [8765, 8767, 8768, 8769, 8770, 18765];
+
 const PROVIDERS = {
   gemini: {
     name: 'gemini',
-    urlPatterns: ['https://gemini.google.com/*'],
-    urlPrefixes: ['https://gemini.google.com/'],
+    label: 'Gemini',
+    aliases: ['gemini', 'google', 'bard'],
+    hosts: ['gemini.google.com'],
+    fixtureOrigins: ['http://127.0.0.1:8788', 'http://localhost:8788'],
+    urlPatterns: [
+      'https://gemini.google.com/*',
+      'http://127.0.0.1:8788/*',
+      'http://localhost:8788/*',
+    ],
+    urlPrefixes: [
+      'https://gemini.google.com/',
+      'http://127.0.0.1:8788/',
+      'http://localhost:8788/',
+    ],
     defaultUrl: 'https://gemini.google.com/app',
   },
   chatgpt: {
     name: 'chatgpt',
+    label: 'ChatGPT',
+    aliases: ['chatgpt', 'openai', 'gpt'],
+    hosts: ['chatgpt.com', 'chat.openai.com'],
     urlPatterns: ['https://chatgpt.com/*', 'https://chat.openai.com/*'],
     urlPrefixes: ['https://chatgpt.com/', 'https://chat.openai.com/'],
     defaultUrl: 'https://chatgpt.com/',
   },
+  claude: {
+    name: 'claude',
+    label: 'Claude',
+    aliases: ['claude', 'anthropic'],
+    hosts: ['claude.ai'],
+    urlPatterns: ['https://claude.ai/*'],
+    urlPrefixes: ['https://claude.ai/'],
+    defaultUrl: 'https://claude.ai/new',
+  },
+  deepseek: {
+    name: 'deepseek',
+    label: 'DeepSeek',
+    aliases: ['deepseek'],
+    hosts: ['chat.deepseek.com'],
+    urlPatterns: ['https://chat.deepseek.com/*'],
+    urlPrefixes: ['https://chat.deepseek.com/'],
+    defaultUrl: 'https://chat.deepseek.com/',
+  },
+  kimi: {
+    name: 'kimi',
+    label: 'Kimi',
+    aliases: ['kimi', 'moonshot'],
+    hosts: ['kimi.moonshot.cn', 'kimi.com', 'www.kimi.com'],
+    hostSuffixes: ['.kimi.com'],
+    urlPatterns: ['https://kimi.moonshot.cn/*', 'https://kimi.com/*', 'https://*.kimi.com/*'],
+    urlPrefixes: ['https://kimi.moonshot.cn/', 'https://kimi.com/', 'https://www.kimi.com/'],
+    defaultUrl: 'https://kimi.com/',
+  },
+  grok: {
+    name: 'grok',
+    label: 'Grok',
+    aliases: ['grok', 'xai'],
+    hosts: ['grok.com', 'www.grok.com'],
+    hostSuffixes: ['.grok.com'],
+    urlPatterns: ['https://grok.com/*', 'https://*.grok.com/*'],
+    urlPrefixes: ['https://grok.com/', 'https://www.grok.com/'],
+    defaultUrl: 'https://grok.com/',
+  },
 };
+
+const PROVIDER_NAMES = Object.keys(PROVIDERS);
 const ALL_PROVIDER_PATTERNS = Object.values(PROVIDERS).flatMap((p) => p.urlPatterns);
 const DEFAULT_MIN_INTERVAL_MS = 15000;
 const DEFAULT_JITTER_MS = 15000;
 const DEFAULT_DAILY_LIMIT = 100;
 
+function detectProviderFromUrl(url) {
+  if (typeof url !== 'string' || !url.trim()) return null;
+  let parsed;
+  try {
+    parsed = new URL(url.trim());
+  } catch (_) {
+    return null;
+  }
+  const origin = parsed.origin.toLowerCase();
+  const host = parsed.hostname.toLowerCase();
+  for (const cfg of Object.values(PROVIDERS)) {
+    if (Array.isArray(cfg.fixtureOrigins) && cfg.fixtureOrigins.includes(origin)) {
+      return cfg.name;
+    }
+    if (parsed.protocol === 'https:') {
+      if (Array.isArray(cfg.hosts) && cfg.hosts.includes(host)) return cfg.name;
+      if (Array.isArray(cfg.hostSuffixes) && cfg.hostSuffixes.some((suf) => host.endsWith(suf))) {
+        return cfg.name;
+      }
+    }
+  }
+  return null;
+}
+
 function normalizeProvider(raw, chatUrl) {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  if (s === 'chatgpt' || s === 'openai') return 'chatgpt';
-  if (s === 'gemini' || s === 'google') return 'gemini';
-  if (typeof chatUrl === 'string') {
-    if (/^https:\/\/(chatgpt\.com|chat\.openai\.com)\//i.test(chatUrl.trim())) return 'chatgpt';
+  if (s) {
+    for (const cfg of Object.values(PROVIDERS)) {
+      if (cfg.name === s || (Array.isArray(cfg.aliases) && cfg.aliases.includes(s))) {
+        return cfg.name;
+      }
+    }
   }
+  const fromUrl = detectProviderFromUrl(chatUrl);
+  if (fromUrl) return fromUrl;
   return 'gemini';
 }
 
 function isSupportedProviderUrl(url) {
-  if (typeof url !== 'string') return false;
-  return Object.values(PROVIDERS).some((p) => p.urlPrefixes.some((pre) => url.startsWith(pre)));
+  return detectProviderFromUrl(url) !== null;
+}
+
+function generateSessionId() {
+  const bytes = new Uint8Array(8);
+  try {
+    crypto.getRandomValues(bytes);
+  } catch (_) {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  const hex = Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+  return 'gb-ext-' + hex;
+}
+
+function isValidSessionId(id) {
+  return typeof id === 'string' && /^gb-ext-[0-9a-f]{8,32}$/i.test(id.trim());
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -62,14 +160,20 @@ class BridgeError extends Error {
 }
 
 let socket = null;
+let sessionId = '';
 let relayUrl = DEFAULT_RELAY;
 let relayUrlManual = false;
 let relayToken = '';
+let relayTokenManual = false;
 let reconnectDelayMs = 1000;
 let reconnectTimer = null;
 let consecutiveFailures = 0;
 let connectEpoch = 0;
 let lastError = '';
+let cachedAvailableProviders = [];
+let lastAnnouncedProvidersKey = '';
+let providersSyncTimer = null;
+let initPromise = null;
 const createdTabs = new Set();
 
 // Global serial lock + rate limiting / daily quota (persisted in chrome.storage.local).
@@ -126,20 +230,31 @@ function isGeminiBridgeStatusJson(json) {
   );
 }
 
-async function loadDefaultRelayUrl() {
+async function loadRelayDefaults() {
+  const out = { relayUrl: DEFAULT_RELAY, relayToken: '' };
   try {
     const defaultsUrl = chrome.runtime.getURL('relay-defaults.json');
     const res = await fetch(defaultsUrl, { cache: 'no-store' });
     if (res && res.ok) {
       const json = await res.json();
       if (json && isValidWsRelayUrl(json.relayUrl)) {
-        return json.relayUrl.trim();
+        out.relayUrl = json.relayUrl.trim();
+      }
+      if (json && typeof json.relayToken === 'string' && json.relayToken.trim()) {
+        out.relayToken = json.relayToken.trim();
+      } else if (json && typeof json.token === 'string' && json.token.trim()) {
+        out.relayToken = json.token.trim();
       }
     }
   } catch (e) {
-    log('loadDefaultRelayUrl failed', e);
+    log('loadRelayDefaults failed', e);
   }
-  return DEFAULT_RELAY;
+  return out;
+}
+
+async function loadDefaultRelayUrl() {
+  const defaults = await loadRelayDefaults();
+  return defaults.relayUrl;
 }
 
 async function probeRelayPort(port) {
@@ -168,24 +283,93 @@ async function discoverRelayUrl() {
   return null;
 }
 
+async function computeAvailableProviders() {
+  const found = new Set();
+  let tabs = [];
+  try {
+    tabs = await chrome.tabs.query({ url: ALL_PROVIDER_PATTERNS });
+  } catch (_) {
+    try {
+      tabs = await chrome.tabs.query({});
+    } catch (__) {
+      tabs = [];
+    }
+  }
+  for (const t of tabs) {
+    if (!t || typeof t.url !== 'string') continue;
+    const p = detectProviderFromUrl(t.url);
+    if (p) found.add(p);
+  }
+  const ordered = PROVIDER_NAMES.filter((name) => found.has(name));
+  cachedAvailableProviders = ordered;
+  return ordered;
+}
+
+async function syncAvailableProviders({ forceEmit = false } = {}) {
+  const providers = await computeAvailableProviders();
+  const key = providers.join(',');
+  if ((forceEmit || key !== lastAnnouncedProvidersKey) && isOpen()) {
+    lastAnnouncedProvidersKey = key;
+    reply({
+      type: 'event',
+      event: 'session.providers',
+      sessionId,
+      data: { availableProviders: providers },
+    });
+  }
+  return providers;
+}
+
+function scheduleProvidersSync() {
+  if (providersSyncTimer) return;
+  providersSyncTimer = setTimeout(() => {
+    providersSyncTimer = null;
+    syncAvailableProviders().catch(() => {});
+  }, 250);
+}
+
 async function loadSettings() {
   try {
-    const saved = await chrome.storage.local.get([
-      'relayUrl',
-      'relayToken',
-      'relayUrlManual',
-      'dailyDate',
-      'dailyAsks',
-      'lastAskFinishedAt',
+    const [saved, defaults] = await Promise.all([
+      chrome.storage.local.get([
+        'sessionId',
+        'relayUrl',
+        'relayToken',
+        'relayTokenManual',
+        'relayUrlManual',
+        'dailyDate',
+        'dailyAsks',
+        'lastAskFinishedAt',
+      ]),
+      loadRelayDefaults(),
     ]);
+
+    if (isValidSessionId(saved.sessionId)) {
+      sessionId = saved.sessionId.trim();
+    } else if (!isValidSessionId(sessionId)) {
+      sessionId = generateSessionId();
+      await chrome.storage.local.set({ sessionId });
+    }
+
     if (saved.relayUrlManual === true && typeof saved.relayUrl === 'string' && saved.relayUrl.trim()) {
       relayUrlManual = true;
       relayUrl = saved.relayUrl.trim();
     } else {
       relayUrlManual = false;
-      relayUrl = await loadDefaultRelayUrl();
+      relayUrl = defaults.relayUrl;
     }
-    if (typeof saved.relayToken === 'string') relayToken = saved.relayToken;
+
+    if (typeof saved.relayToken === 'string' && saved.relayToken.length > 0) {
+      relayToken = saved.relayToken;
+      relayTokenManual = saved.relayTokenManual !== false;
+    } else if (saved.relayTokenManual === true) {
+      relayToken = typeof saved.relayToken === 'string' ? saved.relayToken : '';
+      relayTokenManual = true;
+    } else {
+      relayTokenManual = false;
+      relayToken = defaults.relayToken || '';
+    }
+
     const today = localDateKey();
     if (saved.dailyDate === today && Number.isFinite(saved.dailyAsks) && saved.dailyAsks >= 0) {
       dailyDate = today;
@@ -197,9 +381,20 @@ async function loadSettings() {
     if (Number.isFinite(saved.lastAskFinishedAt) && saved.lastAskFinishedAt > 0) {
       lastAskFinishedAt = saved.lastAskFinishedAt;
     }
+    await computeAvailableProviders();
   } catch (e) {
     log('loadSettings failed', e);
+    if (!isValidSessionId(sessionId)) sessionId = generateSessionId();
   }
+}
+
+function ensureInitialized() {
+  if (!initPromise) {
+    initPromise = loadSettings().finally(() => {
+      initPromise = null;
+    });
+  }
+  return initPromise;
 }
 
 function buildUrl() {
@@ -224,6 +419,12 @@ function scheduleReconnect() {
     if (epoch !== connectEpoch) return;
     if (consecutiveFailures >= 1 && (!relayUrlManual || isDefaultLoopbackRelay(relayUrl))) {
       try {
+        if (!relayTokenManual) {
+          const defaults = await loadRelayDefaults();
+          if (defaults.relayToken && defaults.relayToken !== relayToken) {
+            relayToken = defaults.relayToken;
+          }
+        }
         const discovered = await discoverRelayUrl();
         if (epoch !== connectEpoch) return;
         if (discovered && discovered !== relayUrl) {
@@ -248,6 +449,11 @@ function connect() {
   clearTimeout(reconnectTimer);
   reconnectTimer = null;
 
+  if (!isValidSessionId(sessionId)) {
+    ensureInitialized().then(connect);
+    return;
+  }
+
   let s;
   try {
     s = new WebSocket(buildUrl());
@@ -265,15 +471,21 @@ function connect() {
     reconnectDelayMs = 1000;
     lastError = '';
     setBadge(true);
+    const initialProviders = Array.isArray(cachedAvailableProviders) ? cachedAvailableProviders : [];
+    lastAnnouncedProvidersKey = initialProviders.join(',');
     try {
       s.send(JSON.stringify({
         type: 'hello',
         role: 'extension',
         version: chrome.runtime.getManifest().version,
         ua: navigator.userAgent,
+        sessionId,
+        availableProviders: initialProviders,
       }));
     } catch (_) { /* ignore */ }
-    log('connected to relay', relayUrl);
+    log('connected to relay', relayUrl, 'sessionId=' + sessionId);
+    // Refresh open provider tabs right after handshake in case tabs changed while disconnected.
+    syncAvailableProviders().catch(() => {});
   };
 
   s.onmessage = (ev) => {
@@ -339,7 +551,15 @@ async function onCommand(msg) {
     const chatUrl = (payload && typeof payload.chatUrl === 'string') ? payload.chatUrl.trim() : '';
     const provider = normalizeProvider(payload && payload.provider, chatUrl);
     if (cmd === 'ping') {
-      data = { pong: true, t: Date.now(), version: chrome.runtime.getManifest().version, providers: Object.keys(PROVIDERS) };
+      const availableProviders = await computeAvailableProviders();
+      data = {
+        pong: true,
+        t: Date.now(),
+        version: chrome.runtime.getManifest().version,
+        sessionId,
+        providers: PROVIDER_NAMES,
+        availableProviders,
+      };
     } else if (cmd === 'probe') {
       data = await enqueueGlobal(() => runOnTab({ id, cmd, payload: payload || {} }, { provider, createIfMissing: true, readyTimeoutMs: 25000, forceNewTab, chatUrl }));
     } else if (cmd === 'ask') {
@@ -366,6 +586,7 @@ async function onCommand(msg) {
           createdTabs.delete(tid);
           try { await chrome.tabs.remove(tid); closed++; } catch (_) { /* already gone */ }
         }
+        scheduleProvidersSync();
         return { closed };
       });
     } else {
@@ -426,13 +647,19 @@ async function findProviderTab(provider = 'gemini') {
   } catch (e) {
     try {
       const all = await chrome.tabs.query({});
-      tabs = all.filter((t) => typeof t.url === 'string' && cfg.urlPrefixes.some((pre) => t.url.startsWith(pre)));
+      tabs = all.filter((t) => typeof t.url === 'string' && detectProviderFromUrl(t.url) === cfg.name);
     } catch (_) { tabs = []; }
   }
   if (!tabs.length) return null;
   const active = tabs.find((t) => t.active);
   if (active) return active;
-  tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+  // Prefer real HTTPS provider tabs over local fixture tabs when both exist and neither is active.
+  tabs.sort((a, b) => {
+    const aHttps = typeof a.url === 'string' && a.url.startsWith('https://') ? 1 : 0;
+    const bHttps = typeof b.url === 'string' && b.url.startsWith('https://') ? 1 : 0;
+    if (bHttps !== aHttps) return bHttps - aHttps;
+    return (b.lastAccessed || 0) - (a.lastAccessed || 0);
+  });
   return tabs[0];
 }
 
@@ -448,7 +675,7 @@ async function injectIntoProviderTab(tabId) {
   }
 }
 
-// Ensure content.js exists in EVERY open supported provider tab (Gemini + ChatGPT),
+// Ensure content.js exists in EVERY open supported provider tab across all 6 providers,
 // including tabs opened before the extension was loaded or reloaded.
 async function ensureAllProviderTabsInjected() {
   try {
@@ -464,6 +691,7 @@ async function ensureAllProviderTabsInjected() {
 
 async function runOnTab(message, { provider = 'gemini', createIfMissing, readyTimeoutMs, forceNewTab, chatUrl = '' }) {
   const cfg = PROVIDERS[provider] || PROVIDERS.gemini;
+  const providerLabel = cfg.label || provider;
   let tab = null;
   let created = false;
   let navigated = false;
@@ -487,6 +715,7 @@ async function runOnTab(message, { provider = 'gemini', createIfMissing, readyTi
       created = true;
       if (tab && tab.id != null) createdTabs.add(tab.id);
       log('created background tab for chatUrl', tab.id, chatUrl);
+      scheduleProvidersSync();
     }
   } else {
     tab = forceNewTab ? null : await findProviderTab(provider);
@@ -495,9 +724,10 @@ async function runOnTab(message, { provider = 'gemini', createIfMissing, readyTi
       created = true;
       if (tab && tab.id != null) createdTabs.add(tab.id);
       log('created background', provider, 'tab', tab.id);
+      scheduleProvidersSync();
     }
   }
-  if (!tab || !tab.id) throw new BridgeError('NO_PROVIDER_TAB', '未找到 ' + provider + ' 标签页');
+  if (!tab || !tab.id) throw new BridgeError('NO_PROVIDER_TAB', '未找到 ' + providerLabel + ' 标签页', { provider });
   const tabId = tab.id;
 
   // Brief wait after chrome.tabs.update so navigation can begin before we ping.
@@ -561,8 +791,8 @@ async function runOnTab(message, { provider = 'gemini', createIfMissing, readyTi
     } catch (_) { /* ignore */ }
     throw new BridgeError(
       'CONTENT_SCRIPT_UNAVAILABLE',
-      'Gemini 页面尚未就绪（扩展脚本未注入该标签页）。请确认已登录 Gemini、标签页完成加载后重试，或加 --new-tab 让扩展新开一个后台标签页。' + info + (lastPingError ? ' [' + lastPingError + ']' : '') + (injectionError ? ' 按需注入失败: ' + injectionError : ''),
-      { tabId, created, injectionAttempts, injectionError: injectionError || undefined },
+      providerLabel + ' 页面尚未就绪（扩展脚本未注入该标签页）。请确认已登录 ' + providerLabel + '、标签页完成加载后重试，或加 --new-tab 让扩展新开一个后台标签页。' + info + (lastPingError ? ' [' + lastPingError + ']' : '') + (injectionError ? ' 按需注入失败: ' + injectionError : ''),
+      { provider, tabId, created, injectionAttempts, injectionError: injectionError || undefined },
     );
   }
 
@@ -570,29 +800,69 @@ async function runOnTab(message, { provider = 'gemini', createIfMissing, readyTi
   try {
     resp = await chrome.tabs.sendMessage(tabId, { type: 'gb-cmd', id: message.id, cmd: message.cmd, payload: message.payload });
   } catch (e) {
-    throw new BridgeError('TAB_MESSAGE_FAILED', '与 Gemini 页面通信失败: ' + String((e && e.message) || e));
+    throw new BridgeError('TAB_MESSAGE_FAILED', '与 ' + providerLabel + ' 页面通信失败: ' + String((e && e.message) || e), { provider });
   }
-  if (!resp) throw new BridgeError('EMPTY_RESPONSE', 'Gemini 页面未返回结果（标签页可能在生成期间被刷新或关闭）');
+  if (!resp) throw new BridgeError('EMPTY_RESPONSE', providerLabel + ' 页面未返回结果（标签页可能在生成期间被刷新或关闭）', { provider });
   if (resp.ok) return resp.data;
   const info = resp.error || {};
-  throw new BridgeError(info.code || 'PAGE_ERROR', info.message || 'Gemini 页面返回错误', info.data);
+  throw new BridgeError(info.code || 'PAGE_ERROR', info.message || (providerLabel + ' 页面返回错误'), info.data);
 }
 
-// ---------- popup messaging ----------
+// ---------- runtime messaging (progress telemetry + popup UI) ----------
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'gb-task-progress') {
+    if (msg.cmdId && isOpen()) {
+      reply({
+        type: 'event',
+        event: 'task.progress',
+        id: msg.cmdId,
+        sessionId,
+        data: {
+          phase: typeof msg.phase === 'string' && msg.phase ? msg.phase : 'generating',
+          textLen: Number.isFinite(msg.textLen) ? msg.textLen : 0,
+          partialText: typeof msg.partialText === 'string' ? msg.partialText.slice(-1500) : '',
+          thoughtSummary: typeof msg.thoughtSummary === 'string' ? msg.thoughtSummary : '',
+          elapsedMs: Number.isFinite(msg.elapsedMs) ? msg.elapsedMs : 0,
+          provider: typeof msg.provider === 'string' && msg.provider ? msg.provider : 'gemini',
+        },
+      });
+    }
+    sendResponse({ ok: true });
+    return;
+  }
   if (msg.type === 'gb-popup-status') {
     refreshDailyCounter();
-    sendResponse({
-      connected: isOpen(),
-      relayUrl,
-      lastError,
-      dailyAsks,
-      dailyLimit: pacingDailyLimit,
-      minIntervalMs: pacingMinIntervalMs,
-      jitterMs: pacingJitterMs,
-    });
-    return;
+    computeAvailableProviders()
+      .then((availableProviders) => {
+        sendResponse({
+          connected: isOpen(),
+          sessionId,
+          relayUrl,
+          lastError,
+          dailyAsks,
+          dailyLimit: pacingDailyLimit,
+          minIntervalMs: pacingMinIntervalMs,
+          jitterMs: pacingJitterMs,
+          availableProviders,
+          supportedProviders: PROVIDER_NAMES,
+        });
+      })
+      .catch(() => {
+        sendResponse({
+          connected: isOpen(),
+          sessionId,
+          relayUrl,
+          lastError,
+          dailyAsks,
+          dailyLimit: pacingDailyLimit,
+          minIntervalMs: pacingMinIntervalMs,
+          jitterMs: pacingJitterMs,
+          availableProviders: cachedAvailableProviders,
+          supportedProviders: PROVIDER_NAMES,
+        });
+      });
+    return true;
   }
   if (msg.type === 'gb-reconnect') {
     reconnectDelayMs = 500;
@@ -603,14 +873,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'gb-set-relay') {
     const rawUrl = String(msg.relayUrl || '').trim();
     const manual = Boolean(rawUrl);
-    const token = String(msg.relayToken || '');
-    Promise.resolve(manual ? rawUrl : loadDefaultRelayUrl())
-      .then(async (url) => {
-        await chrome.storage.local.set({ relayUrl: url, relayToken: token, relayUrlManual: manual });
+    const rawToken = String(msg.relayToken || '');
+    const tokenProvided = rawToken.length > 0;
+    Promise.all([loadRelayDefaults(), Promise.resolve(manual ? rawUrl : null)])
+      .then(async ([defaults, manualUrl]) => {
+        const url = manualUrl || defaults.relayUrl;
+        const effectiveToken = tokenProvided ? rawToken : (defaults.relayToken || '');
+        await chrome.storage.local.set({
+          relayUrl: url,
+          relayToken: tokenProvided ? rawToken : '',
+          relayTokenManual: tokenProvided,
+          relayUrlManual: manual,
+        });
         connectEpoch += 1;
         relayUrl = url;
         relayUrlManual = manual;
-        relayToken = token;
+        relayToken = effectiveToken;
+        relayTokenManual = tokenProvided;
         consecutiveFailures = 0;
         if (socket) {
           const old = socket;
@@ -634,14 +913,26 @@ try {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'gb-keepalive') connect();
 });
-chrome.tabs.onRemoved.addListener((tabId) => { createdTabs.delete(tabId); });
+chrome.tabs.onCreated.addListener(() => {
+  scheduleProvidersSync();
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  createdTabs.delete(tabId);
+  scheduleProvidersSync();
+});
+chrome.tabs.onReplaced.addListener(() => {
+  scheduleProvidersSync();
+});
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo && (changeInfo.url || changeInfo.status === 'complete')) {
+    scheduleProvidersSync();
+  }
   if (changeInfo && changeInfo.status === 'complete' && tab && isSupportedProviderUrl(tab.url)) {
     injectIntoProviderTab(tabId);
   }
 });
-chrome.runtime.onInstalled.addListener(() => { loadSettings().then(connect); ensureAllProviderTabsInjected(); });
-chrome.runtime.onStartup.addListener(() => { loadSettings().then(connect); ensureAllProviderTabsInjected(); });
+chrome.runtime.onInstalled.addListener(() => { ensureInitialized().then(connect); ensureAllProviderTabsInjected(); });
+chrome.runtime.onStartup.addListener(() => { ensureInitialized().then(connect); ensureAllProviderTabsInjected(); });
 
-loadSettings().then(connect);
+ensureInitialized().then(connect);
 ensureAllProviderTabsInjected();

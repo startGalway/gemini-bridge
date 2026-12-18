@@ -1,0 +1,60 @@
+{
+  "name": "gemini-bridge",
+  "version": "0.5.1",
+  "description": "Zero-dependency local bridge & orchestrator that mounts logged-in Gemini, ChatGPT, Claude, DeepSeek, Kimi, and Grok browser sessions as async MCP subagents, git-worktree coding workers, and a local OpenAI/Anthropic /v1 gateway.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "bin": {
+    "gemini-bridge": "./scripts/cli.mjs"
+  },
+  "files": [
+    "extension",
+    "relay",
+    "remote-mcp",
+    "mcp",
+    "agent",
+    "scripts",
+    "SKILL.md",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "start": "node relay/server.mjs",
+    "pack:extension": "node scripts/cli.mjs pack-extension",
+    "test": "node tests/protocol-test.mjs && node tests/worker-test.mjs && node tests/remote-mcp-test.mjs && node tests/v05-features-test.mjs && node tests/v051-ux-test.mjs && node tests/v051-roadmap-test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/startGalway/gemini-bridge.git"
+  },
+  "homepage": "https://github.com/startGalway/gemini-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/startGalway/gemini-bridge/issues"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "gemini",
+    "chatgpt",
+    "claude",
+    "deepseek",
+    "kimi",
+    "grok",
+    "subagent",
+    "antigravity",
+    "claude-code",
+    "codex",
+    "cursor",
+    "git-worktree",
+    "oauth2",
+    "openai-compatible",
+    "anthropic-compatible",
+    "browser-extension"
+  ],
+  "dependencies": {}
+}

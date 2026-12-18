@@ -375,9 +375,9 @@ try {
   check(
     oauthInit.status === 200 &&
     oauthInit.json && oauthInit.json.result &&
-    oauthInit.json.result.serverInfo && oauthInit.json.result.serverInfo.version === '0.5.0' &&
+    oauthInit.json.result.serverInfo && oauthInit.json.result.serverInfo.version === '0.5.1' &&
     typeof oauthSessionId === 'string' && oauthSessionId.length > 0,
-    'POST /mcp initialize with OAuth Bearer access_token succeeds (server version 0.5.0)',
+    'POST /mcp initialize with OAuth Bearer access_token succeeds (server version 0.5.1)',
     { status: oauthInit.status, serverInfo: oauthInit.json && oauthInit.json.result && oauthInit.json.result.serverInfo },
   );
 
@@ -747,7 +747,7 @@ try {
   const uiHtml = await uiRes.text();
   check(
     uiRes.status === 200 &&
-    uiHtml.includes('v0.5.0') &&
+    uiHtml.includes('v0.5.1') &&
     uiHtml.includes('mcpReadOnlyBtn') &&
     uiHtml.includes('READ-ONLY') &&
     uiHtml.includes('FULL ACCESS') &&

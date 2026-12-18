@@ -195,7 +195,7 @@ try {
   check(
     healthRes.status === 200 &&
     healthJson.ok === true &&
-    healthJson.version === '0.5.0' &&
+    healthJson.version === '0.5.1' &&
     healthJson.authEnabled === true &&
     samePath(healthJson.activeWorkspace, WORKSPACE_DIR) &&
     !healthText.includes(rm.token),

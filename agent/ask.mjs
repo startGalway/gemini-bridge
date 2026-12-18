@@ -2,54 +2,61 @@
 // Gemini Bridge - CLI client for local agents / humans.
 // Talks only to the local relay over HTTP on 127.0.0.1.
 
+import path from 'node:path';
 import process from 'node:process';
 
-const HELP = `Gemini Bridge CLI
+const SUPPORTED_PROVIDERS = ['gemini', 'chatgpt', 'claude', 'deepseek', 'kimi', 'grok'];
+const SUPPORTED_MODES = ['default', 'deep_research', 'canvas', 'web_search'];
+
+const HELP = `Gemini Bridge CLI (v0.5.1)
 
 用法:
   node agent/ask.mjs "你的问题" [选项]
-  node agent/ask.mjs --probe            # 诊断页面：输入框/发送按钮/回复容器是否可识别
+  node agent/ask.mjs --probe            # 诊断页面：输入框/发送按钮/回复容器/健康状态是否可识别
   node agent/ask.mjs --probe-models     # 诊断模型菜单与思考等级子菜单结构（只读检测后自动关闭）
-  node agent/ask.mjs --status           # 查看中继与扩展连接状态
-  node agent/ask.mjs --cleanup          # 关闭扩展自己新开的后台 Gemini 标签页
-  node agent/ask.mjs --click-permission always --yes   # 点击当前 Gemini 标签页权限询问里的“始终允许”
+  node agent/ask.mjs --status           # 查看中继与多会话扩展池连接状态
+  node agent/ask.mjs --cleanup          # 关闭扩展自己新开的后台标签页
+  node agent/ask.mjs --click-permission always --yes   # 点击当前标签页权限询问里的“始终允许”
   node agent/ask.mjs --submit [选项] "任务提示"        # 异步提交 worker 任务（POST /tasks）
-  node agent/ask.mjs --task <taskId>                   # 查询异步任务状态与结果（GET /tasks/:id）
+  node agent/ask.mjs --task <taskId> [--wait|--stream] # 查询或等待异步任务状态与结果
   node agent/ask.mjs --followup <workerId> "追问内容"  # 向已有 worker 发送追问（POST /workers/:id/followup）
   node agent/ask.mjs --workers                         # 列出所有 worker（GET /workers）
+  node agent/ask.mjs --worktrees                       # 列出受管 git worktree（GET /worktrees）
   echo "问题" | node agent/ask.mjs      # 从标准输入读取问题
 
 选项:
   --new-chat          先点“新聊天”再提问（开启新对话；默认复用当前对话以降低风控）
   --no-new-chat       在当前对话里继续提问（默认，保留上下文）
-  --new-tab           让扩展新开一个后台 Gemini 标签页来执行本次命令
-                      （适用于现有 Gemini 标签页是在加载扩展之前打开的，脚本尚未注入的情况）
-  --no-auto-allow     仅在本次 ask 期间暂停常驻自动授权 watcher（默认常驻：任何 Gemini 标签页出现
-                      可点击的“始终允许”权限卡时，随机等待 1–2 秒自动点击，无需 ask；ask 结束后恢复）
-  --timeout <ms>      等待回复的超时毫秒数（默认 180000，范围 5000-600000）
+  --new-tab           让扩展新开一个后台标签页来执行本次命令
+  --no-auto-allow     仅在本次 ask 期间暂停常驻自动授权 watcher
+  --timeout <ms>      等待回复的超时毫秒数（默认 180000，范围 5000-1200000）
   --stable <ms>       文本稳定多久视为生成完成（默认 1200）
-  --debug             在 JSON 输出中附带 DOM 轮询快照（排查“回答被截断”或页面改版时使用）
-  --probe 的输出额外包含 permissionPrompt（页面上权限询问弹窗的按钮/上下文，只读不点击）
-  --click-permission <always|allow|once|deny>   点击权限询问弹窗里的对应按钮；必须同时加 --yes 才会真正点击
-                      （always=始终允许, allow=允许, once=允许一次, deny=不允许/拒绝；只作用于当前激活的 Gemini 标签页）
+  --debug             在 JSON 输出中附带 DOM 轮询快照
+  --click-permission <always|allow|once|deny>   点击权限询问弹窗里的对应按钮（需配合 --yes）
   --yes               确认执行 --click-permission
   --relay <url>       中继地址（默认 http://127.0.0.1:8765，或环境变量 GB_RELAY / GB_PORT）
   --token <token>     中继访问令牌（中继设置了 GB_TOKEN 时使用，或环境变量 GB_TOKEN）
-  --submit            异步提交任务到 POST /tasks（默认立即返回 taskId / workerId；加 --wait 则事件回调等待完成）
-  --task <taskId>     查询指定异步任务的状态与输出（GET /tasks/:id；加 --wait 则事件回调等待完成）
-  --followup <id>     向已有 workerId 发送追问任务（POST /workers/:id/followup；加 --wait 则事件回调等待完成）
-  --wait              配合 --submit / --followup / --task 使用，调用 GET /tasks/:id/wait 事件回调等待任务完成并输出最终结果
-  --require-result-file  配合 --submit / --followup 强制要求在提示词中附带 resultFile JSON 合约（无 worktree 时生效）
+  --submit            异步提交任务到 POST /tasks（加 --wait 或 --stream 等待完成）
+  --task <taskId>     查询指定异步任务的状态与输出（GET /tasks/:id；加 --wait 或 --stream 等待完成）
+  --followup <id>     向已有 workerId 发送追问任务（POST /workers/:id/followup）
+  --wait              配合 --submit / --followup / --task 使用，事件回调等待任务完成并输出最终结果
+  --stream            通过 GET /tasks/:id/stream 实时流式输出阶段、思考摘要与增量回复文本并等待完成
+  --require-result-file  配合 --submit / --followup 强制要求在提示词中附带 resultFile JSON 合约
   --workers           列出已记录的 worker 列表（GET /workers）
+  --worktrees         列出受管 git worktree 列表（GET /worktrees）
   --worker <id>       配合 --submit 指定 workerId
-  --provider <name>   指定网页端提供方：gemini（默认）或 chatgpt
+  --provider <name>   指定网页端提供方：gemini | chatgpt | claude | deepseek | kimi | grok
+  --fallback <p1,p2>  指定自动故障转移备用提供方列表（逗号分隔，如 chatgpt,claude）
+  --mode <mode>       指定交互模式：default | deep_research | canvas | web_search
   --model <name>      可选：在发送前自动切换网页端模型/模式（如 fast / thinking / pro / Neon / GPT-4o）
   --thinking-level <level>  可选：在发送前自动切换思考等级（如 low / medium / high / auto / 低 / 中 / 高）
   --file <path>       附加本地文件用于多模态分析（图片/PDF/音视频/代码，可重复指定）
+  --repo <dir>        配合 --submit / --create-worktree 指定源 git 仓库目录
+  --create-worktree   配合 --submit 与 --repo 自动创建受管 git worktree
   --worktree <path>   配合 --submit 指定工作目录 / git worktree 路径
   --branch <name>     配合 --submit 指定 git 分支名
   --done-marker <str> 配合 --submit / --followup 指定完成标记（默认 <<TASK_DONE>>）
-  --prefix <str>      配合 --submit / --followup 指定自定义提示词前缀（如 @workspace；覆盖中继默认前缀）
+  --prefix <str>      配合 --submit / --followup 指定自定义提示词前缀（如 @workspace）
   --json              输出完整 JSON（含耗时等元数据）
   -h, --help          显示本帮助
 
@@ -59,6 +66,19 @@ const HELP = `Gemini Bridge CLI
 function fail(msg, code = 2) {
   process.stderr.write(msg + '\n');
   process.exit(code);
+}
+
+function parseFallbackList(raw, targetArr) {
+  const parts = String(raw || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  for (const p of parts) {
+    if (!SUPPORTED_PROVIDERS.includes(p)) {
+      fail('不支持的 --fallback 提供方: ' + p + '（可选: ' + SUPPORTED_PROVIDERS.join(', ') + '）', 2);
+    }
+    if (!targetArr.includes(p)) targetArr.push(p);
+  }
 }
 
 function parseArgs(argv) {
@@ -81,13 +101,19 @@ function parseArgs(argv) {
     task: null,
     followup: null,
     wait: false,
+    stream: false,
     requireResultFile: false,
     workers: false,
+    worktrees: false,
     worker: undefined,
     provider: undefined,
+    fallbackProviders: [],
+    mode: undefined,
     model: undefined,
     thinkingLevel: undefined,
     attachments: [],
+    repo: undefined,
+    createWorktree: false,
     worktree: undefined,
     branch: undefined,
     doneMarker: undefined,
@@ -117,13 +143,28 @@ function parseArgs(argv) {
     else if (a === '--task') opts.task = next();
     else if (a === '--followup') opts.followup = next();
     else if (a === '--wait') opts.wait = true;
+    else if (a === '--stream') { opts.stream = true; opts.wait = true; }
     else if (a === '--require-result-file') opts.requireResultFile = true;
     else if (a === '--workers') opts.workers = true;
+    else if (a === '--worktrees') opts.worktrees = true;
     else if (a === '--worker') opts.worker = next();
-    else if (a === '--provider') opts.provider = String(next()).trim().toLowerCase();
-    else if (a === '--model') opts.model = String(next()).trim();
+    else if (a === '--provider') {
+      opts.provider = String(next()).trim().toLowerCase();
+      if (!SUPPORTED_PROVIDERS.includes(opts.provider)) {
+        fail('不支持的 --provider: ' + opts.provider + '（可选: ' + SUPPORTED_PROVIDERS.join(', ') + '）', 2);
+      }
+    } else if (a === '--fallback' || a === '--fallback-providers') {
+      parseFallbackList(next(), opts.fallbackProviders);
+    } else if (a === '--mode') {
+      opts.mode = String(next()).trim().toLowerCase();
+      if (!SUPPORTED_MODES.includes(opts.mode)) {
+        fail('不支持的 --mode: ' + opts.mode + '（可选: ' + SUPPORTED_MODES.join(', ') + '）', 2);
+      }
+    } else if (a === '--model') opts.model = String(next()).trim();
     else if (a === '--thinking-level' || a === '--thinking') opts.thinkingLevel = String(next()).trim();
     else if (a === '--file' || a === '--attach') opts.attachments.push(next());
+    else if (a === '--repo') opts.repo = path.resolve(next());
+    else if (a === '--create-worktree') opts.createWorktree = true;
     else if (a === '--worktree') opts.worktree = next();
     else if (a === '--branch') opts.branch = next();
     else if (a === '--done-marker') opts.doneMarker = next();
@@ -148,8 +189,8 @@ async function readStdin() {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function callRelay(opts, method, path, body, timeoutMs) {
-  const url = opts.relay.replace(/\/+$/, '') + path;
+async function callRelay(opts, method, apiPath, body, timeoutMs) {
+  const url = opts.relay.replace(/\/+$/, '') + apiPath;
   const headers = {};
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (opts.token) headers['x-bridge-token'] = opts.token;
@@ -166,7 +207,7 @@ async function callRelay(opts, method, path, body, timeoutMs) {
   } catch (e) {
     clearTimeout(timer);
     const cause = (e && e.cause && e.cause.code) || (e && e.message) || String(e);
-    fail('连接本地中继失败（' + url + '，' + cause + '）。请确认已运行 start-relay.cmd，且中继端口与 --relay 一致。', 2);
+    fail('连接本地中继失败（' + url + '，' + cause + '）。请确认已运行 `npx gemini-bridge setup` 或 `node scripts/setup.mjs`，且中继端口与 --relay 一致。', 2);
   }
   clearTimeout(timer);
   const text = await res.text();
@@ -184,10 +225,101 @@ function printError(err) {
   }
 }
 
+async function streamTaskEvents(opts, taskId, abortSignal) {
+  const url = opts.relay.replace(/\/+$/, '') + '/tasks/' + encodeURIComponent(taskId) + '/stream';
+  const headers = { accept: 'text/event-stream' };
+  if (opts.token) headers['x-bridge-token'] = opts.token;
+
+  let lastPhase = '';
+  let lastThought = '';
+  let lastPartial = '';
+  let wroteInlinePartial = false;
+
+  try {
+    const res = await fetch(url, { method: 'GET', headers, signal: abortSignal });
+    const ct = String(res.headers.get('content-type') || '').toLowerCase();
+    if (!res.ok || !ct.includes('text/event-stream') || !res.body) return;
+
+    const decoder = new TextDecoder();
+    let buf = '';
+    for await (const chunk of res.body) {
+      if (abortSignal.aborted) break;
+      buf += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, '\n');
+      let sep;
+      while ((sep = buf.indexOf('\n\n')) !== -1) {
+        const rawBlock = buf.slice(0, sep);
+        buf = buf.slice(sep + 2);
+        if (!rawBlock.trim()) continue;
+        let evName = 'message';
+        const dataLines = [];
+        for (const line of rawBlock.split('\n')) {
+          if (line.startsWith('event:')) evName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+        }
+        if (!dataLines.length) continue;
+        let payload;
+        try { payload = JSON.parse(dataLines.join('\n')); } catch (_) { continue; }
+        if (evName === 'done') break;
+
+        const p = (payload && typeof payload === 'object' && payload.progress && typeof payload.progress === 'object')
+          ? payload.progress
+          : payload;
+        if (!p || typeof p !== 'object') continue;
+
+        if (typeof p.phase === 'string' && p.phase && p.phase !== lastPhase) {
+          if (wroteInlinePartial) { process.stderr.write('\n'); wroteInlinePartial = false; }
+          process.stderr.write('[stream:' + p.phase + ']\n');
+          lastPhase = p.phase;
+        }
+        if (typeof p.thoughtSummary === 'string' && p.thoughtSummary.trim() && p.thoughtSummary.trim() !== lastThought) {
+          if (wroteInlinePartial) { process.stderr.write('\n'); wroteInlinePartial = false; }
+          process.stderr.write('[thinking] ' + p.thoughtSummary.trim() + '\n');
+          lastThought = p.thoughtSummary.trim();
+        }
+        if (typeof p.partialText === 'string' && p.partialText && p.partialText !== lastPartial) {
+          if (lastPartial && p.partialText.startsWith(lastPartial)) {
+            const delta = p.partialText.slice(lastPartial.length);
+            if (delta) {
+              process.stderr.write(delta);
+              wroteInlinePartial = !delta.endsWith('\n');
+            }
+          } else {
+            if (wroteInlinePartial) process.stderr.write('\n');
+            process.stderr.write(p.partialText);
+            wroteInlinePartial = !p.partialText.endsWith('\n');
+          }
+          lastPartial = p.partialText;
+        }
+      }
+    }
+  } catch (_) {
+    // Ignore abort or stream disconnect; /wait delivers final status.
+  } finally {
+    if (wroteInlinePartial) process.stderr.write('\n');
+  }
+}
+
 async function waitForTask(opts, taskId) {
   const waitMs = Math.min(1200000, Math.max(1000, Number(opts.timeout) || 600000));
   const apiPath = '/tasks/' + encodeURIComponent(taskId) + '/wait?timeoutMs=' + encodeURIComponent(String(waitMs));
-  return callRelay(opts, 'GET', apiPath, undefined, waitMs + 15000);
+
+  let streamCtrl = null;
+  let streamPromise = null;
+  if (opts.stream) {
+    streamCtrl = new AbortController();
+    streamPromise = streamTaskEvents(opts, taskId, streamCtrl.signal);
+  }
+
+  try {
+    return await callRelay(opts, 'GET', apiPath, undefined, waitMs + 15000);
+  } finally {
+    if (streamCtrl) {
+      // Allow trailing SSE frames a brief moment before aborting
+      await new Promise((r) => setTimeout(r, 20));
+      try { streamCtrl.abort(); } catch (_) { /* ignore */ }
+      if (streamPromise) await streamPromise.catch(() => {});
+    }
+  }
 }
 
 function printTaskResult(t, timedOut = false) {
@@ -195,6 +327,8 @@ function printTaskResult(t, timedOut = false) {
     'taskId: ' + t.taskId + '\n' +
     'workerId: ' + t.workerId + '\n' +
     'status: ' + t.status + (timedOut ? ' (timedOut)' : '') + '\n' +
+    (t.provider ? 'provider: ' + t.provider + '\n' : '') +
+    (t.mode ? 'mode: ' + t.mode + '\n' : '') +
     (t.model ? 'model: ' + t.model + '\n' : '') +
     (t.activeModel ? 'activeModel: ' + t.activeModel + '\n' : '') +
     (t.thinkingLevel ? 'thinkingLevel: ' + t.thinkingLevel + '\n' : '') +
@@ -203,10 +337,17 @@ function printTaskResult(t, timedOut = false) {
     (t.branch ? 'branch: ' + t.branch + '\n' : '') +
     (t.geminiUrl ? 'geminiUrl: ' + t.geminiUrl + '\n' : '') +
     (t.resultFile ? 'resultFile: ' + t.resultFile + '\n' : '') +
-    (t.doneMarker ? 'doneMarkerSeen: ' + String(!!t.doneMarkerSeen) + '\n' : '')
+    (t.doneMarker ? 'doneMarkerSeen: ' + String(!!t.doneMarkerSeen) + '\n' : '') +
+    (Array.isArray(t.failoverHistory) && t.failoverHistory.length ? 'failovers: ' + t.failoverHistory.length + '\n' : '')
   );
   if (t.resultJson) {
     process.stdout.write('\n--- resultJson ---\n' + JSON.stringify(t.resultJson, null, 2) + '\n');
+  }
+  if (Array.isArray(t.artifacts) && t.artifacts.length) {
+    process.stdout.write('\n--- artifacts (' + t.artifacts.length + ') ---\n' + JSON.stringify(t.artifacts, null, 2) + '\n');
+  }
+  if (Array.isArray(t.citations) && t.citations.length) {
+    process.stdout.write('\n--- citations (' + t.citations.length + ') ---\n' + JSON.stringify(t.citations, null, 2) + '\n');
   }
   if (t.text) {
     process.stdout.write('\n--- text ---\n' + String(t.text) + '\n');
@@ -225,10 +366,12 @@ async function main() {
     if (!data.ok) { printError(data.error); process.exit(1); }
     if (opts.json) { process.stdout.write(JSON.stringify(data.data, null, 2) + '\n'); return; }
     const s = data.data;
+    const sessionCount = Array.isArray(s.extensionSessions) ? s.extensionSessions.length : (s.extensionConnected ? 1 : 0);
     process.stdout.write(
       '中继: ' + opts.relay + ' (v' + s.version + ')\n' +
-      '扩展连接: ' + (s.extensionConnected ? '是' : '否') + '\n' +
+      '扩展连接: ' + (s.extensionConnected ? '是（会话数: ' + sessionCount + '）' : '否') + '\n' +
       (s.extension && s.extension.hello ? '扩展版本: ' + s.extension.hello.version + '\n' : '') +
+      (Array.isArray(s.supportedProviders) ? '支持提供方: ' + s.supportedProviders.join(', ') + '\n' : '') +
       '当前任务: ' + (s.current ? s.current.cmd + '（已运行 ' + (Date.now() - s.current.startedAt) + 'ms）' : '无') + '\n' +
       '排队任务: ' + s.queueLength + '\n' +
       '已完成提问: ' + s.asksCompleted + '\n' +
@@ -277,10 +420,37 @@ async function main() {
     for (const w of workers) {
       process.stdout.write(
         w.workerId +
+        (w.provider ? '  provider=' + w.provider : '') +
         (w.branch ? '  branch=' + w.branch : '') +
         (w.worktree ? '  worktree=' + w.worktree : '') +
         (w.lastTaskId ? '  lastTask=' + w.lastTaskId : '') +
         (w.geminiUrl ? '  url=' + w.geminiUrl : '') +
+        '\n'
+      );
+    }
+    return;
+  }
+
+  if (opts.worktrees) {
+    const { data } = await callRelay(opts, 'GET', '/worktrees', undefined, 15000);
+    if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); if (!data.ok) process.exit(1); return; }
+    if (!data.ok) { printError(data.error); process.exit(1); }
+    const list = (data.data && Array.isArray(data.data.worktrees))
+      ? data.data.worktrees
+      : (Array.isArray(data.data) ? data.data : []);
+    if (list.length === 0) {
+      process.stdout.write('暂无 worktree\n');
+      return;
+    }
+    for (const wt of list) {
+      const id = wt.id || wt.worktreeId || wt.workerId || '-';
+      const wtPath = wt.worktree || wt.path || '';
+      process.stdout.write(
+        id +
+        (wt.branch ? '  branch=' + wt.branch : '') +
+        (wtPath ? '  worktree=' + wtPath : '') +
+        (wt.repo ? '  repo=' + wt.repo : '') +
+        (wt.status ? '  status=' + wt.status : '') +
         '\n'
       );
     }
@@ -305,6 +475,8 @@ async function main() {
 
   if (opts.followup) {
     const body = { prompt, autoAllow: opts.autoAllow };
+    if (opts.mode !== undefined) body.mode = opts.mode;
+    if (opts.fallbackProviders.length) body.fallbackProviders = opts.fallbackProviders;
     if (opts.model !== undefined) body.model = opts.model;
     if (opts.thinkingLevel !== undefined) body.thinkingLevel = opts.thinkingLevel;
     if (opts.attachments.length) body.attachments = opts.attachments;
@@ -343,9 +515,13 @@ async function main() {
     const body = { prompt, autoAllow: opts.autoAllow };
     if (opts.worker !== undefined) body.workerId = opts.worker;
     if (opts.provider !== undefined) body.provider = opts.provider;
+    if (opts.fallbackProviders.length) body.fallbackProviders = opts.fallbackProviders;
+    if (opts.mode !== undefined) body.mode = opts.mode;
     if (opts.model !== undefined) body.model = opts.model;
     if (opts.thinkingLevel !== undefined) body.thinkingLevel = opts.thinkingLevel;
     if (opts.attachments.length) body.attachments = opts.attachments;
+    if (opts.repo !== undefined) body.repo = opts.repo;
+    if (opts.createWorktree) body.createWorktree = true;
     if (opts.worktree !== undefined) body.worktree = opts.worktree;
     if (opts.branch !== undefined) body.branch = opts.branch;
     if (opts.doneMarker !== undefined) body.doneMarker = opts.doneMarker;
@@ -380,8 +556,34 @@ async function main() {
     return;
   }
 
+  // Direct ask with --stream routes via POST /tasks + /tasks/:id/stream so live progress streams cleanly.
+  if (opts.stream) {
+    const body = { prompt, newChat: opts.newChat, autoAllow: opts.autoAllow, doneMarker: opts.doneMarker ?? '' };
+    if (opts.provider !== undefined) body.provider = opts.provider;
+    if (opts.fallbackProviders.length) body.fallbackProviders = opts.fallbackProviders;
+    if (opts.mode !== undefined) body.mode = opts.mode;
+    if (opts.model !== undefined) body.model = opts.model;
+    if (opts.thinkingLevel !== undefined) body.thinkingLevel = opts.thinkingLevel;
+    if (opts.attachments.length) body.attachments = opts.attachments;
+    if (opts.timeout !== undefined) body.timeoutMs = opts.timeout;
+    if (opts.stable !== undefined) body.stableMs = opts.stable;
+    const { data } = await callRelay(opts, 'POST', '/tasks', body, 30000);
+    if (!data.ok) {
+      if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); process.exit(1); }
+      printError(data.error);
+      process.exit(1);
+    }
+    const waited = await waitForTask(opts, data.data.taskId);
+    if (opts.json) { process.stdout.write(JSON.stringify(waited.data, null, 2) + '\n'); if (!waited.data.ok) process.exit(1); return; }
+    if (!waited.data.ok) { printError(waited.data.error); process.exit(1); }
+    process.stdout.write(String((waited.data.data && waited.data.data.text) || '') + '\n');
+    return;
+  }
+
   const body = { prompt, newChat: opts.newChat, newTab: opts.newTab, debug: opts.debug, autoAllow: opts.autoAllow };
   if (opts.provider !== undefined) body.provider = opts.provider;
+  if (opts.fallbackProviders.length) body.fallbackProviders = opts.fallbackProviders;
+  if (opts.mode !== undefined) body.mode = opts.mode;
   if (opts.model !== undefined) body.model = opts.model;
   if (opts.thinkingLevel !== undefined) body.thinkingLevel = opts.thinkingLevel;
   if (opts.attachments.length) body.attachments = opts.attachments;

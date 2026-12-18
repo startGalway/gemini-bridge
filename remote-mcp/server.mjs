@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Gemini Bridge - Zero-dependency Streamable HTTP Workspace MCP Server (v0.5.0).
+// Gemini Bridge - Zero-dependency Streamable HTTP Workspace MCP Server (v0.5.1).
 // Allows Gemini Web and ChatGPT Web (via Custom MCP Connector + HTTPS tunnel)
 // to safely read/edit files and run commands inside the local workspace,
 // registered multi-project inventory, or dynamically locked active task git worktree,
@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createOAuthManager, getRequestOrigin } from './oauth.mjs';
+import { createOAuthManager, getRequestOrigin, isProxiedOrRemoteRequest } from './oauth.mjs';
 import {
   WORKSPACE_TOOLS,
   executeWorkspaceTool,
@@ -21,7 +21,7 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(__dirname, '..');
-export const VERSION = '0.5.0';
+export const VERSION = '0.5.1';
 export const PROTOCOL_VERSION = '2024-11-05';
 export const SERVER_INFO = {
   name: 'gemini-bridge-workspace-mcp',
@@ -204,6 +204,8 @@ export function createRemoteMcpServer(options = {}) {
     host,
     getPort: () => activePort,
     corsHeaders: CORS_HEADERS,
+    expectedToken: authEnabled ? token : '',
+    authEnabled,
   });
 
   const sessions = new Map(); // sessionId -> { createdAt }
@@ -395,15 +397,20 @@ export function createRemoteMcpServer(options = {}) {
       }
       const ws = resolveActiveWorkspace({ stateDir, fallbackWorkspaceDir });
       const readOnly = resolveReadOnlyMode({ stateDir, forceReadOnly });
-      writeJson(res, 200, {
+      const authed = isAuthorized(req, urlObj, 'standard', '');
+      const scrubHostPaths = !authed && isProxiedOrRemoteRequest(req);
+      const healthBody = {
         ok: true,
         version: VERSION,
-        activeWorkspace: ws.root,
-        activeWorktree: ws.activeWorktree,
+        ...(scrubHostPaths ? {} : {
+          activeWorkspace: ws.root,
+          activeWorktree: ws.activeWorktree,
+        }),
         authEnabled,
         readOnly,
         oauthSupported: true,
-      }, { 'Access-Control-Allow-Origin': '*' });
+      };
+      writeJson(res, 200, healthBody, { 'Access-Control-Allow-Origin': '*' });
       return;
     }
 
@@ -637,6 +644,7 @@ export {
   WORKSPACE_TOOLS,
   createOAuthManager,
   getRequestOrigin,
+  isProxiedOrRemoteRequest,
 };
 
 function isMainModule() {

@@ -1,0 +1,41 @@
+# Activate GitHub Actions workflow once token has workflow scope: gh auth refresh -h github.com -s workflow && mkdir -p .github/workflows && git mv .github/ci.workflow.yml .github/workflows/ci.yml
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+    tags:
+      - 'v*'
+  pull_request:
+
+jobs:
+  test:
+    name: Node.js 22 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 (zero npm install needed)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate package.json (zero dependencies)
+        run: node -e "const pkg = JSON.parse(require('fs').readFileSync('package.json', 'utf8')); if (Object.keys(pkg.dependencies || {}).length || Object.keys(pkg.devDependencies || {}).length) process.exit(1);"
+
+      - name: Run all test suites
+        run: npm test
+
+      - name: Verify extension ZIP packaging
+        run: node -e "const os = require('os'), path = require('path'), fs = require('fs'), { execFileSync } = require('child_process'); const out = path.join(os.tmpdir(), 'ext-check.zip'); execFileSync(process.execPath, ['scripts/cli.mjs', 'pack-extension', '--out', out], { stdio: 'inherit' }); const buf = fs.readFileSync(out); if (buf.length < 100 || buf[0] !== 0x50 || buf[1] !== 0x4b) throw new Error('Invalid ZIP output');"

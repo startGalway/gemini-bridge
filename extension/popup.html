@@ -4,12 +4,17 @@
   <meta charset="utf-8">
   <title>Gemini Bridge</title>
   <style>
-    body { font-family: "Segoe UI", "Microsoft YaHei", sans-serif; width: 320px; margin: 0; padding: 14px 16px; color: #1f2328; background: #fff; }
-    h1 { font-size: 15px; margin: 0 0 10px; }
-    .status { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px; background: #f6f8fa; font-size: 13px; margin-bottom: 12px; }
+    body { font-family: "Segoe UI", "Microsoft YaHei", sans-serif; width: 332px; margin: 0; padding: 14px 16px; color: #1f2328; background: #fff; }
+    .hdr { display: flex; align-items: center; justify-content: space-between; margin: 0 0 10px; }
+    h1 { font-size: 15px; margin: 0; }
+    .sess { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 10.5px; color: #57606a; background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 999px; padding: 2px 7px; }
+    .status { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px; background: #f6f8fa; font-size: 13px; margin-bottom: 10px; }
     .dot { width: 9px; height: 9px; border-radius: 50%; background: #9aa0a6; flex: none; }
     .dot.on { background: #1a7f37; }
     .dot.off { background: #cf222e; }
+    .providers { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 10px; }
+    .pill { font-size: 11px; padding: 2px 7px; border-radius: 999px; border: 1px solid #d0d7de; color: #6e7781; background: #f6f8fa; }
+    .pill.active { border-color: #1f883d; color: #1a7f37; background: #dafbe1; font-weight: 600; }
     label { display: block; font-size: 12px; color: #57606a; margin: 8px 0 3px; }
     input { width: 100%; box-sizing: border-box; padding: 6px 8px; font-size: 12px; border: 1px solid #d0d7de; border-radius: 6px; }
     .row { display: flex; gap: 8px; margin-top: 12px; }
@@ -20,10 +25,14 @@
   </style>
 </head>
 <body>
-  <h1>Gemini Bridge</h1>
+  <div class="hdr">
+    <h1>Gemini Bridge</h1>
+    <span id="sessionBadge" class="sess" title="浏览器扩展持久会话 ID">gb-ext-…</span>
+  </div>
   <div class="status"><span id="dot" class="dot"></span><span id="statusText">正在检查中继连接…</span></div>
-  <div id="quota" style="font-size: 11px; color: #57606a; margin: -6px 0 10px;"></div>
-  <label for="relayUrl">本地中继 WebSocket 地址</label>
+  <div id="providers" class="providers"></div>
+  <div id="quota" style="font-size: 11px; color: #57606a; margin: -2px 0 10px;"></div>
+  <label for="relayUrl">本地中继 WebSocket 地址（留空恢复自动发现）</label>
   <input id="relayUrl" type="text" spellcheck="false" placeholder="ws://127.0.0.1:8765/ws">
   <label for="relayToken">访问令牌（中继未设置 GB_TOKEN 时留空）</label>
   <input id="relayToken" type="password" spellcheck="false" placeholder="可选">
@@ -33,8 +42,7 @@
   </div>
   <div id="msg"></div>
   <div class="hint">
-    保持一个已登录 gemini.google.com 的标签页即可，扩展会复用当前 Edge / Chrome 的真实会话。
-    本地中继未启动时，状态会显示为未连接。数据只在本机回环地址上传输。
+    支持复用当前浏览器的 Gemini / ChatGPT / Claude / DeepSeek / Kimi / Grok 真实已登录标签页（支持多浏览器配置并发连接与自动故障转移）。数据只在本机回环地址上传输，不读取 Cookie。
   </div>
   <script src="popup.js"></script>
 </body>

@@ -1,4 +1,4 @@
-// Persistent worker & async task store for Gemini Bridge relay.
+// Persistent worker, worktree & async task store for Gemini Bridge relay.
 // Stores state.json and results/<taskId>.json under GB_STATE_DIR (default: <repo>/.gemini-bridge).
 
 import fs from 'node:fs';
@@ -14,6 +14,21 @@ export const STATE_DIR = process.env.GB_STATE_DIR
 export const RESULTS_DIR = path.join(STATE_DIR, 'results');
 export const STATE_FILE = path.join(STATE_DIR, 'state.json');
 export const AUDIT_LOG_FILE = path.join(STATE_DIR, 'mcp-audit.jsonl');
+export const DEFAULT_MAX_TASKS = 500;
+
+function resolveMaxTasks(explicitMax) {
+  if (Number.isFinite(Number(explicitMax)) && Number(explicitMax) > 0) {
+    return Math.max(1, Math.floor(Number(explicitMax)));
+  }
+  const raw = process.env.GB_MAX_TASKS;
+  if (raw !== undefined && String(raw).trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.max(1, Math.floor(parsed));
+    }
+  }
+  return DEFAULT_MAX_TASKS;
+}
 
 function cloneSettings(src) {
   if (!src || typeof src !== 'object' || Array.isArray(src)) return {};
@@ -91,15 +106,28 @@ export function readResultFileBestEffort(resultFile) {
   }
 }
 
+function isInsideDir(filePath, parentDir) {
+  try {
+    const rel = path.relative(path.resolve(parentDir), path.resolve(filePath));
+    return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+  } catch (_) {
+    return false;
+  }
+}
+
 export class TaskStore {
-  constructor({ stateDir = STATE_DIR } = {}) {
+  constructor({ stateDir = STATE_DIR, maxTasks } = {}) {
     this.stateDir = path.resolve(stateDir);
     this.resultsDir = path.join(this.stateDir, 'results');
     this.stateFile = path.join(this.stateDir, 'state.json');
-    this.workers = new Map(); // workerId -> Worker
-    this.tasks = new Map();   // taskId -> Task
-    this.waiters = new Map(); // taskId -> Set<resolve>
-    this.settings = {};       // persisted relay settings
+    this.maxTasks = resolveMaxTasks(maxTasks);
+    this.workers = new Map();         // workerId -> Worker
+    this.tasks = new Map();           // taskId -> Task
+    this.worktrees = new Map();       // worktreeId -> ManagedWorktree
+    this.waiters = new Map();         // taskId -> Set<resolve>
+    this.streamListeners = new Map(); // taskId -> Set<listener>
+    this.settings = {};               // persisted relay settings
+    this._lastProgressSaveAt = 0;
     this.ensureDirs();
     this.load();
   }
@@ -124,6 +152,33 @@ export class TaskStore {
         if (parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings)) {
           this.settings = cloneSettings(parsed.settings);
         }
+
+        const worktreesList = Array.isArray(parsed.worktrees)
+          ? parsed.worktrees
+          : (parsed.worktrees && typeof parsed.worktrees === 'object' ? Object.values(parsed.worktrees) : []);
+        for (const wt of worktreesList) {
+          if (wt && typeof wt.id === 'string' && wt.id.trim()) {
+            const id = wt.id.trim();
+            const wtPath = typeof wt.path === 'string' ? wt.path : (typeof wt.worktree === 'string' ? wt.worktree : '');
+            if (!wtPath) continue;
+            this.worktrees.set(id, {
+              id,
+              worktreeId: id,
+              repo: typeof wt.repo === 'string' ? wt.repo : '',
+              baseBranch: typeof wt.baseBranch === 'string' ? wt.baseBranch : 'HEAD',
+              branch: typeof wt.branch === 'string' ? wt.branch : '',
+              path: wtPath,
+              worktree: wtPath,
+              workerId: typeof wt.workerId === 'string' ? wt.workerId : null,
+              taskId: typeof wt.taskId === 'string' ? wt.taskId : null,
+              status: typeof wt.status === 'string' ? wt.status : 'active',
+              createdAt: Number(wt.createdAt) || Date.now(),
+              updatedAt: Number(wt.updatedAt) || Date.now(),
+              mergedAt: wt.mergedAt != null ? Number(wt.mergedAt) : null,
+            });
+          }
+        }
+
         const workersList = Array.isArray(parsed.workers)
           ? parsed.workers
           : (parsed.workers && typeof parsed.workers === 'object' ? Object.values(parsed.workers) : []);
@@ -134,9 +189,11 @@ export class TaskStore {
               provider: typeof w.provider === 'string' ? w.provider : 'gemini',
               model: typeof w.model === 'string' && w.model.trim() ? w.model.trim() : null,
               thinkingLevel: typeof w.thinkingLevel === 'string' && w.thinkingLevel.trim() ? w.thinkingLevel.trim() : null,
+              mode: typeof w.mode === 'string' && w.mode.trim() ? w.mode.trim() : null,
               geminiUrl: typeof w.geminiUrl === 'string' ? w.geminiUrl : null,
               worktree: typeof w.worktree === 'string' ? w.worktree : null,
               branch: typeof w.branch === 'string' ? w.branch : null,
+              managedWorktreeId: typeof w.managedWorktreeId === 'string' ? w.managedWorktreeId : null,
               createdAt: Number(w.createdAt) || Date.now(),
               updatedAt: Number(w.updatedAt) || Date.now(),
               lastTaskId: typeof w.lastTaskId === 'string' ? w.lastTaskId : null,
@@ -144,6 +201,7 @@ export class TaskStore {
             });
           }
         }
+
         const tasksList = Array.isArray(parsed.tasks)
           ? parsed.tasks
           : (parsed.tasks && typeof parsed.tasks === 'object' ? Object.values(parsed.tasks) : []);
@@ -153,15 +211,20 @@ export class TaskStore {
               taskId: t.taskId,
               workerId: typeof t.workerId === 'string' ? t.workerId : '',
               provider: typeof t.provider === 'string' ? t.provider : 'gemini',
+              fallbackProviders: Array.isArray(t.fallbackProviders) ? t.fallbackProviders.filter((x) => typeof x === 'string') : [],
+              failoverHistory: Array.isArray(t.failoverHistory) ? t.failoverHistory : [],
+              sessionId: typeof t.sessionId === 'string' ? t.sessionId : null,
               model: typeof t.model === 'string' && t.model.trim() ? t.model.trim() : null,
               activeModel: typeof t.activeModel === 'string' && t.activeModel.trim() ? t.activeModel.trim() : null,
               thinkingLevel: typeof t.thinkingLevel === 'string' && t.thinkingLevel.trim() ? t.thinkingLevel.trim() : null,
               activeThinkingLevel: typeof t.activeThinkingLevel === 'string' && t.activeThinkingLevel.trim() ? t.activeThinkingLevel.trim() : null,
+              mode: typeof t.mode === 'string' && t.mode.trim() ? t.mode.trim() : null,
               status: typeof t.status === 'string' ? t.status : 'failed',
               prompt: typeof t.prompt === 'string' ? t.prompt : '',
               wrappedPrompt: typeof t.wrappedPrompt === 'string' ? t.wrappedPrompt : '',
               worktree: typeof t.worktree === 'string' ? t.worktree : null,
               branch: typeof t.branch === 'string' ? t.branch : null,
+              managedWorktreeId: typeof t.managedWorktreeId === 'string' ? t.managedWorktreeId : null,
               attachments: Array.isArray(t.attachments) ? t.attachments : [],
               uploadedAttachments: Array.isArray(t.uploadedAttachments) ? t.uploadedAttachments : [],
               resultFile: typeof t.resultFile === 'string' ? t.resultFile : this.defaultResultFile(t.taskId),
@@ -171,6 +234,12 @@ export class TaskStore {
               startedAt: t.startedAt != null ? Number(t.startedAt) : null,
               finishedAt: t.finishedAt != null ? Number(t.finishedAt) : null,
               text: typeof t.text === 'string' ? t.text : null,
+              thoughtSummary: typeof t.thoughtSummary === 'string' ? t.thoughtSummary : null,
+              progress: (t.progress && typeof t.progress === 'object') ? t.progress : null,
+              citations: Array.isArray(t.citations) ? t.citations : [],
+              artifacts: Array.isArray(t.artifacts) ? t.artifacts : [],
+              images: Array.isArray(t.images) ? t.images : [],
+              interactiveCard: (t.interactiveCard && typeof t.interactiveCard === 'object') ? t.interactiveCard : null,
               doneMarkerSeen: !!t.doneMarkerSeen,
               resultJson: t.resultJson ?? null,
               autoAllowed: Array.isArray(t.autoAllowed) ? t.autoAllowed : [],
@@ -187,18 +256,67 @@ export class TaskStore {
           }
         }
       }
+      if (this.pruneTasks()) dirty = true;
       if (dirty) this.save();
     } catch (_) {
       // Ignore corrupt state file and start fresh in memory
     }
   }
 
+  pruneTasks() {
+    const limit = resolveMaxTasks(this.maxTasks);
+    if (this.tasks.size <= limit) return false;
+
+    const terminalTasks = [];
+    for (const t of this.tasks.values()) {
+      if (isTerminalStatus(t.status)) {
+        terminalTasks.push(t);
+      }
+    }
+    if (!terminalTasks.length) return false;
+
+    terminalTasks.sort((a, b) => {
+      const ta = Number(a.finishedAt) || Number(a.createdAt) || 0;
+      const tb = Number(b.finishedAt) || Number(b.createdAt) || 0;
+      return ta - tb;
+    });
+
+    let pruned = false;
+    while (this.tasks.size > limit && terminalTasks.length > 0) {
+      const victim = terminalTasks.shift();
+      if (!victim) break;
+      this.tasks.delete(victim.taskId);
+      pruned = true;
+
+      if (victim.workerId) {
+        const w = this.workers.get(victim.workerId);
+        if (w && Array.isArray(w.taskIds)) {
+          w.taskIds = w.taskIds.filter((id) => id !== victim.taskId);
+        }
+      }
+
+      const defaultFile = this.defaultResultFile(victim.taskId);
+      const targetFiles = new Set([defaultFile]);
+      if (typeof victim.resultFile === 'string' && isInsideDir(victim.resultFile, this.resultsDir)) {
+        targetFiles.add(path.resolve(victim.resultFile));
+      }
+      for (const fp of targetFiles) {
+        try {
+          if (fs.existsSync(fp)) fs.unlinkSync(fp);
+        } catch (_) { /* ignore */ }
+      }
+    }
+    return pruned;
+  }
+
   save() {
+    this.pruneTasks();
     this.ensureDirs();
     const payload = JSON.stringify({
-      version: 1,
+      version: 2,
       updatedAt: Date.now(),
       settings: this.settings,
+      worktrees: Array.from(this.worktrees.values()),
       workers: Array.from(this.workers.values()),
       tasks: Array.from(this.tasks.values()),
     }, null, 2);
@@ -213,6 +331,55 @@ export class TaskStore {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // Managed Worktrees persistence
+  // -------------------------------------------------------------------------
+  upsertWorktree(record) {
+    if (!record || typeof record.id !== 'string' || !record.id.trim()) return null;
+    const id = record.id.trim();
+    const existing = this.worktrees.get(id) || {};
+    const wtPath = record.path || record.worktree || existing.path || '';
+    const merged = {
+      ...existing,
+      ...record,
+      id,
+      worktreeId: id,
+      path: wtPath,
+      worktree: wtPath,
+      createdAt: Number(record.createdAt || existing.createdAt) || Date.now(),
+      updatedAt: Date.now(),
+    };
+    this.worktrees.set(id, merged);
+    this.save();
+    return merged;
+  }
+
+  getWorktree(idOrAlias) {
+    if (typeof idOrAlias !== 'string' || !idOrAlias.trim()) return null;
+    const key = idOrAlias.trim();
+    if (this.worktrees.has(key)) return this.worktrees.get(key);
+    for (const wt of this.worktrees.values()) {
+      if (wt.workerId === key || wt.branch === key) return wt;
+    }
+    return null;
+  }
+
+  listWorktrees({ includeDeleted = false } = {}) {
+    return Array.from(this.worktrees.values())
+      .filter((wt) => includeDeleted || wt.status !== 'deleted')
+      .sort((a, b) => (b.updatedAt - a.updatedAt) || (b.createdAt - a.createdAt));
+  }
+
+  deleteWorktree(id) {
+    if (typeof id !== 'string' || !id.trim()) return false;
+    const deleted = this.worktrees.delete(id.trim());
+    if (deleted) this.save();
+    return deleted;
+  }
+
+  // -------------------------------------------------------------------------
+  // Workers & Settings
+  // -------------------------------------------------------------------------
   getWorker(workerId) {
     return this.workers.get(workerId) || null;
   }
@@ -249,6 +416,9 @@ export class TaskStore {
     return active ? active.worktree.trim() : null;
   }
 
+  // -------------------------------------------------------------------------
+  // Tasks, Waiters & Live SSE Stream Subscriptions
+  // -------------------------------------------------------------------------
   getTask(taskId, { refreshResult = false } = {}) {
     const task = this.tasks.get(taskId) || null;
     if (!task) return null;
@@ -265,16 +435,112 @@ export class TaskStore {
     return isTerminalStatus(status);
   }
 
+  subscribeTask(taskId, listener) {
+    if (typeof taskId !== 'string' || !taskId || typeof listener !== 'function') {
+      return () => {};
+    }
+    let set = this.streamListeners.get(taskId);
+    if (!set) {
+      set = new Set();
+      this.streamListeners.set(taskId, set);
+    }
+    set.add(listener);
+    return () => {
+      const cur = this.streamListeners.get(taskId);
+      if (!cur) return;
+      cur.delete(listener);
+      if (cur.size === 0) this.streamListeners.delete(taskId);
+    };
+  }
+
+  notifyStreamListeners(taskId, eventPayload, { terminal = false } = {}) {
+    const set = this.streamListeners.get(taskId);
+    if (!set || set.size === 0) return;
+    const listeners = Array.from(set);
+    if (terminal) {
+      this.streamListeners.delete(taskId);
+    }
+    for (const fn of listeners) {
+      try {
+        fn(eventPayload);
+      } catch (_) { /* ignore */ }
+    }
+  }
+
   notifyWaiters(task) {
     if (!task || !task.taskId) return;
     const set = this.waiters.get(task.taskId);
-    if (!set || set.size === 0) return;
-    this.waiters.delete(task.taskId);
-    for (const resolve of set) {
-      try {
-        resolve(task);
-      } catch (_) { /* ignore */ }
+    if (set && set.size > 0) {
+      this.waiters.delete(task.taskId);
+      for (const resolve of set) {
+        try {
+          resolve(task);
+        } catch (_) { /* ignore */ }
+      }
     }
+    this.notifyStreamListeners(task.taskId, { type: 'done', task }, { terminal: true });
+  }
+
+  updateTaskProgress(taskId, rawProgress) {
+    const task = this.tasks.get(taskId);
+    if (!task || isTerminalStatus(task.status)) return null;
+    const src = (rawProgress && typeof rawProgress === 'object') ? rawProgress : {};
+    const now = Date.now();
+    const prev = (task.progress && typeof task.progress === 'object') ? task.progress : {};
+
+    const partialText = typeof src.partialText === 'string'
+      ? src.partialText
+      : (prev.partialText || '');
+    const thoughtSummary = typeof src.thoughtSummary === 'string' && src.thoughtSummary
+      ? src.thoughtSummary
+      : (prev.thoughtSummary || '');
+    const textLen = typeof src.textLen === 'number' && Number.isFinite(src.textLen)
+      ? src.textLen
+      : partialText.length;
+    const elapsedMs = typeof src.elapsedMs === 'number' && Number.isFinite(src.elapsedMs)
+      ? src.elapsedMs
+      : (task.startedAt ? Math.max(0, now - task.startedAt) : 0);
+
+    const progress = {
+      phase: typeof src.phase === 'string' && src.phase.trim() ? src.phase.trim() : (prev.phase || 'generating'),
+      textLen,
+      partialText,
+      thoughtSummary,
+      elapsedMs,
+      ...(typeof src.provider === 'string' && src.provider ? { provider: src.provider } : {}),
+      updatedAt: now,
+    };
+
+    task.progress = progress;
+    if (thoughtSummary) {
+      task.thoughtSummary = thoughtSummary;
+    }
+
+    if (now - this._lastProgressSaveAt >= 1000) {
+      this._lastProgressSaveAt = now;
+      this.save();
+    }
+
+    this.notifyStreamListeners(taskId, { type: 'progress', progress, task }, { terminal: false });
+    return progress;
+  }
+
+  recordTaskFailover(taskId, entry, nextProvider = null, nextSessionId = null) {
+    const task = this.tasks.get(taskId);
+    if (!task) return null;
+    if (!Array.isArray(task.failoverHistory)) task.failoverHistory = [];
+    task.failoverHistory.push({
+      ...entry,
+      at: entry && entry.at ? entry.at : Date.now(),
+    });
+    if (typeof nextProvider === 'string' && nextProvider) {
+      task.provider = nextProvider;
+    }
+    if (typeof nextSessionId === 'string' && nextSessionId) {
+      task.sessionId = nextSessionId;
+    }
+    this.save();
+    return task;
   }
 
   waitForTask(taskId, timeoutMs = 600000, signal = null) {
@@ -351,10 +617,13 @@ export class TaskStore {
     prompt,
     workerId,
     provider,
+    fallbackProviders,
     model,
     thinkingLevel,
+    mode,
     worktree,
     branch,
+    managedWorktreeId,
     doneMarker,
     resultFile,
     promptPrefix,
@@ -377,12 +646,18 @@ export class TaskStore {
     const resolvedThinkingLevel = thinkingLevel !== undefined
       ? (typeof thinkingLevel === 'string' && thinkingLevel.trim() ? thinkingLevel.trim() : null)
       : (worker && worker.thinkingLevel ? worker.thinkingLevel : null);
+    const resolvedMode = mode !== undefined
+      ? (typeof mode === 'string' && mode.trim() ? mode.trim() : null)
+      : (worker && worker.mode ? worker.mode : null);
     const resolvedWorktree = worktree !== undefined
       ? (typeof worktree === 'string' && worktree.trim() ? worktree.trim() : null)
       : (worker ? worker.worktree : null);
     const resolvedBranch = branch !== undefined
       ? (typeof branch === 'string' && branch.trim() ? branch.trim() : null)
       : (worker ? worker.branch : null);
+    const resolvedManagedWtId = managedWorktreeId !== undefined
+      ? (typeof managedWorktreeId === 'string' && managedWorktreeId.trim() ? managedWorktreeId.trim() : null)
+      : (worker ? worker.managedWorktreeId : null);
 
     if (!worker) {
       worker = {
@@ -390,9 +665,11 @@ export class TaskStore {
         provider: resolvedProvider,
         model: resolvedModel,
         thinkingLevel: resolvedThinkingLevel,
+        mode: resolvedMode,
         geminiUrl: null,
         worktree: resolvedWorktree,
         branch: resolvedBranch,
+        managedWorktreeId: resolvedManagedWtId,
         createdAt: now,
         updatedAt: now,
         lastTaskId: taskId,
@@ -403,8 +680,10 @@ export class TaskStore {
       if (provider !== undefined) worker.provider = resolvedProvider;
       if (model !== undefined) worker.model = resolvedModel;
       if (thinkingLevel !== undefined) worker.thinkingLevel = resolvedThinkingLevel;
+      if (mode !== undefined) worker.mode = resolvedMode;
       if (worktree !== undefined) worker.worktree = resolvedWorktree;
       if (branch !== undefined) worker.branch = resolvedBranch;
+      if (managedWorktreeId !== undefined) worker.managedWorktreeId = resolvedManagedWtId;
       worker.lastTaskId = taskId;
       worker.taskIds.push(taskId);
       worker.updatedAt = now;
@@ -433,15 +712,20 @@ export class TaskStore {
       taskId,
       workerId: resolvedWorkerId,
       provider: resolvedProvider,
+      fallbackProviders: Array.isArray(fallbackProviders) ? fallbackProviders : [],
+      failoverHistory: [],
+      sessionId: null,
       model: resolvedModel,
       activeModel: null,
       thinkingLevel: resolvedThinkingLevel,
       activeThinkingLevel: null,
+      mode: resolvedMode,
       status: 'queued',
       prompt,
       wrappedPrompt,
       worktree: resolvedWorktree,
       branch: resolvedBranch,
+      managedWorktreeId: resolvedManagedWtId,
       attachments: Array.isArray(attachments) ? attachments : [],
       uploadedAttachments: [],
       resultFile: resolvedResultFile,
@@ -451,22 +735,38 @@ export class TaskStore {
       startedAt: null,
       finishedAt: null,
       text: null,
+      thoughtSummary: null,
+      progress: null,
+      citations: [],
+      artifacts: [],
+      images: [],
+      interactiveCard: null,
       doneMarkerSeen: false,
       resultJson: null,
       autoAllowed: [],
       error: null,
     };
 
+    if (resolvedManagedWtId) {
+      const wt = this.worktrees.get(resolvedManagedWtId);
+      if (wt && !wt.taskId) {
+        wt.taskId = taskId;
+        wt.updatedAt = now;
+      }
+    }
+
     this.tasks.set(taskId, task);
     this.save();
     return { task, worker };
   }
 
-  markRunning(taskId) {
+  markRunning(taskId, { sessionId = null, provider = null } = {}) {
     const task = this.tasks.get(taskId);
     if (!task) return null;
     task.status = 'running';
-    task.startedAt = Date.now();
+    if (!task.startedAt) task.startedAt = Date.now();
+    if (typeof sessionId === 'string' && sessionId) task.sessionId = sessionId;
+    if (typeof provider === 'string' && provider) task.provider = provider;
     this.save();
     return task;
   }
@@ -481,14 +781,29 @@ export class TaskStore {
     return task;
   }
 
-  completeTask(taskId, result) {
+  completeTask(taskId, result, extraMeta = {}) {
     const task = this.tasks.get(taskId);
     if (!task) return null;
     const worker = this.workers.get(task.workerId);
     const now = Date.now();
 
+    if (Array.isArray(extraMeta.failoverHistory)) {
+      task.failoverHistory = extraMeta.failoverHistory;
+    }
+    if (typeof extraMeta.provider === 'string' && extraMeta.provider) {
+      task.provider = extraMeta.provider;
+      if (worker) worker.provider = extraMeta.provider;
+    }
+    if (typeof extraMeta.sessionId === 'string' && extraMeta.sessionId) {
+      task.sessionId = extraMeta.sessionId;
+    }
+
     if (result && result.ok) {
       const data = result.data || {};
+      if (typeof data.provider === 'string' && data.provider.trim()) {
+        task.provider = data.provider.trim();
+        if (worker) worker.provider = task.provider;
+      }
       if (isValidHttpUrl(data.url)) {
         task.geminiUrl = data.url;
         if (worker) {
@@ -507,18 +822,45 @@ export class TaskStore {
       if (typeof data.activeThinkingLevel === 'string' && data.activeThinkingLevel.trim()) {
         task.activeThinkingLevel = data.activeThinkingLevel.trim();
       }
+      if (typeof data.mode === 'string' && data.mode.trim()) {
+        task.mode = data.mode.trim();
+      }
+      if (typeof data.thoughtSummary === 'string' && data.thoughtSummary.trim()) {
+        task.thoughtSummary = data.thoughtSummary.trim();
+      }
+      if (Array.isArray(data.citations)) {
+        task.citations = data.citations;
+      }
+      if (Array.isArray(data.artifacts)) {
+        task.artifacts = data.artifacts;
+      }
+      if (Array.isArray(data.images)) {
+        task.images = data.images;
+      }
+      if (data.interactiveCard && typeof data.interactiveCard === 'object') {
+        task.interactiveCard = data.interactiveCard;
+      }
       task.doneMarkerSeen = !!data.doneMarkerSeen;
       task.error = null;
       task.status = 'done';
     } else {
       const err = (result && result.error) || { code: 'EXTENSION_ERROR', message: '扩展返回失败' };
       task.error = err;
-      task.status = (err.code === 'DAILY_LIMIT_EXCEEDED' || err.code === 'NO_EDITOR')
+      task.status = (
+        err.code === 'DAILY_LIMIT_EXCEEDED' ||
+        err.code === 'NO_EDITOR' ||
+        err.code === 'NEEDS_INPUT' ||
+        err.code === 'NEEDS_APPROVAL'
+      )
         ? 'blocked'
         : 'failed';
       const partialText = err.partialText ?? (err.data && err.data.partialText);
       if (typeof partialText === 'string' && partialText) {
         task.text = partialText;
+      }
+      const errCard = err.interactiveCard ?? (err.data && err.data.interactiveCard);
+      if (errCard && typeof errCard === 'object') {
+        task.interactiveCard = errCard;
       }
       const errUrl = err.url ?? (err.data && err.data.url);
       if (isValidHttpUrl(errUrl)) {

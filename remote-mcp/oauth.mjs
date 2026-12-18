@@ -1,4 +1,4 @@
-// Gemini Bridge - Zero-dependency Standard MCP OAuth 2.0 Server (v0.5.0).
+// Gemini Bridge - Zero-dependency Standard MCP OAuth 2.0 Server (v0.5.1).
 // Implements RFC 9728 (Protected Resource Metadata), RFC 8414 (Authorization Server Metadata),
 // RFC 7591 (Dynamic Client Registration), and OAuth 2.0 Authorization Code + PKCE (S256/plain)
 // + Refresh Token flow with atomic persistence in <GB_STATE_DIR>/oauth.json.
@@ -44,6 +44,40 @@ function firstHeaderValue(val) {
   if (Array.isArray(val)) val = val[0];
   if (typeof val !== 'string') return '';
   return val.split(',')[0].trim();
+}
+
+function extractHostHostname(hostHeader) {
+  const raw = firstHeaderValue(hostHeader).replace(/[\r\n\s]/g, '').toLowerCase();
+  if (!raw) return '127.0.0.1';
+  if (raw.startsWith('[')) {
+    const closeIdx = raw.indexOf(']');
+    return closeIdx >= 0 ? raw.slice(0, closeIdx + 1) : raw;
+  }
+  const colonIdx = raw.indexOf(':');
+  return colonIdx >= 0 ? raw.slice(0, colonIdx) : raw;
+}
+
+/**
+ * Returns true when the request arrived via a reverse proxy / Cloudflare tunnel
+ * or targets a non-loopback Host header, or when GB_OAUTH_REQUIRE_TOKEN=1 is set.
+ */
+export function isProxiedOrRemoteRequest(req) {
+  if (process.env.GB_OAUTH_REQUIRE_TOKEN === '1') return true;
+  const headers = (req && req.headers) || {};
+  if (
+    firstHeaderValue(headers['x-forwarded-for']) ||
+    firstHeaderValue(headers['x-forwarded-host']) ||
+    firstHeaderValue(headers['cf-connecting-ip']) ||
+    firstHeaderValue(headers.forwarded)
+  ) {
+    return true;
+  }
+  const xfProto = firstHeaderValue(headers['x-forwarded-proto']).toLowerCase();
+  if (xfProto && xfProto !== 'http') {
+    return true;
+  }
+  const hostname = extractHostHostname(headers.host);
+  return hostname !== '127.0.0.1' && hostname !== 'localhost' && hostname !== '[::1]';
 }
 
 /**
@@ -182,6 +216,75 @@ function writeEmpty(res, statusCode, extraHeaders = {}) {
   res.end();
 }
 
+function renderOwnerTokenErrorPage({ origin, clientName, clientId, reasonCode, message }) {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Authorization Blocked - Gemini Bridge Workspace MCP</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0f17;
+      --card: #121826;
+      --border: #243046;
+      --text: #e6edf7;
+      --muted: #8fa1bc;
+      --danger: #ef4444;
+      --danger-bg: rgba(239, 68, 68, 0.14);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: radial-gradient(circle at top, #28141e 0%, var(--bg) 60%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .card {
+      width: 100%;
+      max-width: 480px;
+      background: var(--card);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+    }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--danger-bg);
+      color: #fca5a5;
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 12px;
+    }
+    h1 { margin: 0 0 10px; font-size: 20px; }
+    p { margin: 0 0 14px; color: var(--muted); font-size: 14px; line-height: 1.5; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: #fca5a5;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="badge">${escapeHtml(reasonCode || 'OWNER_TOKEN_REQUIRED')}</div>
+    <h1>Workspace Owner Token Verification Failed</h1>
+    <p>${escapeHtml(message)}</p>
+    <p>Client: <strong>${escapeHtml(clientName || clientId)}</strong> &middot; Server: <code>${escapeHtml(origin)}</code></p>
+    <p>Copy your <strong>Workspace MCP Token</strong> from the local Gemini Bridge Web Console (<code>remote-mcp.json</code>) and retry the authorization flow.</p>
+  </main>
+</body>
+</html>`;
+}
+
 function renderApprovalPage({
   origin,
   clientName,
@@ -192,6 +295,8 @@ function renderApprovalPage({
   codeChallenge,
   codeChallengeMethod,
   nonce,
+  authEnabled = true,
+  ownerTokenRequired = false,
 }) {
   const pkceLabel = codeChallenge
     ? `PKCE (${codeChallengeMethod || 'plain'})`
@@ -316,6 +421,32 @@ function renderApprovalPage({
       color: var(--muted);
       text-align: center;
     }
+    .token-box {
+      margin-bottom: 18px;
+    }
+    .token-box label {
+      display: block;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 6px;
+      color: var(--text);
+    }
+    .token-box input {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: rgba(11, 15, 23, 0.85);
+      color: var(--text);
+      font-size: 13px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .token-box .hint {
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.4;
+    }
   </style>
 </head>
 <body>
@@ -338,6 +469,11 @@ function renderApprovalPage({
       <input type="hidden" name="scope" value="${escapeHtml(scope)}">
       <input type="hidden" name="code_challenge" value="${escapeHtml(codeChallenge)}">
       <input type="hidden" name="code_challenge_method" value="${escapeHtml(codeChallengeMethod)}">
+      ${authEnabled ? `<div class="token-box">
+        <label for="owner_token">Workspace Owner Token${ownerTokenRequired ? ' (Required for Public Tunnel)' : ' (Optional on Local Loopback)'}</label>
+        <input type="password" id="owner_token" name="owner_token" autocomplete="off" placeholder="${ownerTokenRequired ? 'Enter Workspace MCP Token to prove ownership' : 'Optional on 127.0.0.1'}"${ownerTokenRequired ? ' required' : ''}>
+        <div class="hint">${ownerTokenRequired ? 'Public tunnel / remote request detected: enter the Workspace MCP Token from your local Web Console to approve access.' : 'Direct loopback request: owner token is optional locally and enforced automatically over public tunnels.'}</div>
+      </div>` : ''}
       <div class="actions">
         <button type="submit" name="decision" value="deny" class="btn-deny">Deny</button>
         <button type="submit" name="decision" value="approve" class="btn-approve">Approve Access</button>
@@ -357,7 +493,10 @@ export function createOAuthManager({
   host = '127.0.0.1',
   getPort = () => 8766,
   corsHeaders = DEFAULT_CORS_HEADERS,
+  expectedToken = '',
+  authEnabled = true,
 } = {}) {
+  const effectiveAuthEnabled = Boolean(authEnabled && typeof expectedToken === 'string' && expectedToken.length > 0);
   const dir = path.resolve(stateDir);
   const oauthFilePath = path.join(dir, 'oauth.json');
 
@@ -637,6 +776,7 @@ export function createOAuthManager({
     }
 
     pruneInMemory();
+    const ownerTokenRequired = effectiveAuthEnabled && isProxiedOrRemoteRequest(req);
     const nonce = crypto.randomBytes(18).toString('base64url');
     pendingNonces.set(nonce, {
       client_id: clientId,
@@ -645,6 +785,7 @@ export function createOAuthManager({
       scope,
       code_challenge: codeChallenge,
       code_challenge_method: codeChallengeMethod,
+      requireOwnerToken: ownerTokenRequired,
       expiresAt: Date.now() + NONCE_TTL_MS,
     });
 
@@ -659,6 +800,8 @@ export function createOAuthManager({
       codeChallenge,
       codeChallengeMethod,
       nonce,
+      authEnabled: effectiveAuthEnabled,
+      ownerTokenRequired,
     });
 
     writeHtml(res, 200, html, corsHeaders);
@@ -722,6 +865,29 @@ export function createOAuthManager({
     }
 
     if (decision === 'approve') {
+      const providedOwnerToken = typeof body.owner_token === 'string' ? body.owner_token.trim() : '';
+      const mustVerifyOwnerToken = effectiveAuthEnabled && (
+        pending.requireOwnerToken ||
+        isProxiedOrRemoteRequest(req) ||
+        providedOwnerToken.length > 0
+      );
+      if (mustVerifyOwnerToken) {
+        if (!providedOwnerToken || !safeEqual(providedOwnerToken, expectedToken)) {
+          const reasonCode = !providedOwnerToken ? 'OWNER_TOKEN_REQUIRED' : 'OWNER_TOKEN_REQUIRED';
+          const errHtml = renderOwnerTokenErrorPage({
+            origin: getOrigin(req),
+            clientName: client.client_name,
+            clientId: pending.client_id,
+            reasonCode,
+            message: !providedOwnerToken
+              ? 'OWNER_TOKEN_REQUIRED: Approving OAuth workspace access over a public tunnel requires entering the Workspace Owner Token.'
+              : 'OWNER_TOKEN_REQUIRED: Invalid Workspace Owner Token provided.',
+          });
+          writeHtml(res, 403, errHtml, corsHeaders);
+          return;
+        }
+      }
+
       const code = crypto.randomBytes(24).toString('base64url');
       authCodes.set(code, {
         client_id: pending.client_id,

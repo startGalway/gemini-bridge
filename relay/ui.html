@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Gemini Bridge v0.5.0 — Local Relay Dashboard</title>
+  <title>Gemini Bridge v0.5.1 — Local Relay Dashboard</title>
   <style>
     :root {
       --bg: #0b0f17;
@@ -162,6 +162,20 @@
 
     .pill.online .dot {
       box-shadow: 0 0 8px var(--green);
+    }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+
+    .pulse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      display: inline-block;
+      animation: pulseDot 1.3s ease-in-out infinite;
     }
 
     .toggle-label {
@@ -358,7 +372,7 @@
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 14px;
-      margin-bottom: 20px;
+      margin-bottom: 16px;
     }
 
     @media (max-width: 980px) {
@@ -425,12 +439,65 @@
     .progress-fill.warn { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
     .progress-fill.danger { background: linear-gradient(90deg, #ef4444, #f87171); }
 
+    /* Multi-Session Browser Pool */
+    .sessions-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+      gap: 10px;
+    }
+
+    .session-card {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .session-card.busy {
+      border-color: rgba(56, 189, 248, 0.42);
+      background: rgba(56, 189, 248, 0.04);
+    }
+
+    .session-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .session-id {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 650;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .session-providers {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      align-items: center;
+    }
+
     /* Two-column main grid */
     .grid-2 {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 16px;
       margin-bottom: 18px;
+    }
+
+    .col-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-width: 0;
     }
 
     @media (max-width: 960px) {
@@ -443,6 +510,7 @@
       border-radius: var(--radius);
       padding: 18px;
       margin-bottom: 18px;
+      min-width: 0;
     }
 
     .grid-2 .panel {
@@ -465,6 +533,7 @@
       display: flex;
       align-items: center;
       gap: 8px;
+      flex-wrap: wrap;
     }
 
     .panel-desc {
@@ -480,12 +549,19 @@
       gap: 12px;
     }
 
-    .form-grid .full {
+    .form-grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .form-grid .full,
+    .form-grid-3 .full {
       grid-column: 1 / -1;
     }
 
-    @media (max-width: 600px) {
-      .form-grid { grid-template-columns: 1fr; }
+    @media (max-width: 720px) {
+      .form-grid, .form-grid-3 { grid-template-columns: 1fr; }
     }
 
     .field {
@@ -502,6 +578,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 6px;
+      flex-wrap: wrap;
     }
 
     .field-hint {
@@ -527,7 +604,7 @@
       transition: border-color 0.15s, box-shadow 0.15s;
     }
 
-    input.mono, textarea.mono {
+    input.mono, textarea.mono, select.mono {
       font-family: var(--mono);
       font-size: 12.5px;
     }
@@ -558,7 +635,7 @@
     .inline-msg.ok { color: var(--green); }
     .inline-msg.err { color: var(--red); }
 
-    /* Workspace MCP copy rows */
+    /* Workspace MCP & Gateway copy rows */
     .kv-list {
       display: flex;
       flex-direction: column;
@@ -578,6 +655,8 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
     }
 
     .copy-box {
@@ -598,6 +677,22 @@
       overflow-x: auto;
       white-space: nowrap;
       scrollbar-width: thin;
+    }
+
+    .security-hint {
+      padding: 8px 11px;
+      border-radius: var(--radius-sm);
+      background: rgba(251, 191, 36, 0.08);
+      border: 1px solid rgba(251, 191, 36, 0.28);
+      font-size: 11.5px;
+      color: #fde68a;
+      line-height: 1.45;
+    }
+
+    .security-hint code {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--amber);
     }
 
     .lock-banner {
@@ -624,15 +719,55 @@
       word-break: break-all;
     }
 
+    /* Model Chip List */
+    .chip-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      min-height: 36px;
+      align-items: center;
+    }
+
+    .model-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      background: rgba(56, 189, 248, 0.11);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      color: #bae6fd;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+
+    .model-chip:hover {
+      background: rgba(56, 189, 248, 0.22);
+      border-color: var(--accent);
+    }
+
     /* Probe & Quick Submit */
     .probe-bar {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       margin-bottom: 14px;
       padding-bottom: 14px;
       border-bottom: 1px solid var(--border);
+    }
+
+    .probe-bar select {
+      width: auto;
+      min-width: 120px;
+      padding: 6px 10px;
     }
 
     .code-pre {
@@ -708,13 +843,24 @@
       white-space: nowrap;
     }
 
-    .badge-done { background: var(--green-soft); color: var(--green); }
-    .badge-running { background: var(--accent-soft); color: var(--accent); }
-    .badge-queued { background: var(--amber-soft); color: var(--amber); }
-    .badge-failed, .badge-blocked { background: var(--red-soft); color: var(--red); }
-    .badge-cancelled { background: rgba(148, 163, 184, 0.16); color: var(--text-muted); }
-    .badge-gemini { background: rgba(56, 189, 248, 0.14); color: #7dd3fc; }
-    .badge-chatgpt { background: rgba(52, 211, 153, 0.14); color: #6ee7b7; }
+    .badge-done, .badge-idle, .badge-merged { background: var(--green-soft); color: var(--green); }
+    .badge-running, .badge-busy, .badge-active { background: var(--accent-soft); color: var(--accent); }
+    .badge-queued, .badge-phase { background: var(--amber-soft); color: var(--amber); }
+    .badge-failed, .badge-blocked, .badge-dirty { background: var(--red-soft); color: var(--red); }
+    .badge-cancelled, .badge-removed { background: rgba(148, 163, 184, 0.16); color: var(--text-muted); }
+
+    /* 6 Provider Badges */
+    .badge-gemini { background: rgba(56, 189, 248, 0.15); color: #7dd3fc; }
+    .badge-chatgpt { background: rgba(52, 211, 153, 0.15); color: #6ee7b7; }
+    .badge-claude { background: rgba(251, 146, 60, 0.17); color: #fdba74; }
+    .badge-deepseek { background: rgba(99, 102, 241, 0.2); color: #a5b4fc; }
+    .badge-kimi { background: rgba(167, 139, 250, 0.18); color: #c4b5fd; }
+    .badge-grok { background: rgba(226, 232, 240, 0.15); color: #e2e8f0; }
+
+    .badge-model { background: rgba(99, 102, 241, 0.16); color: #c7d2fe; text-transform: none; }
+    .badge-think { background: rgba(167, 139, 250, 0.15); color: #ddd6fe; text-transform: none; }
+    .badge-mode { background: rgba(20, 184, 166, 0.16); color: #5eead4; text-transform: none; }
+    .badge-failover { background: rgba(251, 191, 36, 0.16); color: #fde68a; text-transform: none; }
     .badge-branch { background: var(--purple-soft); color: var(--purple); text-transform: none; }
     .badge-tool-read { background: var(--accent-soft); color: var(--accent); text-transform: none; }
     .badge-tool-write { background: var(--amber-soft); color: var(--amber); text-transform: none; }
@@ -741,6 +887,73 @@
       text-transform: uppercase;
       color: var(--text-muted);
       margin-bottom: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .stream-box {
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: rgba(56, 189, 248, 0.05);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      margin-bottom: 10px;
+    }
+
+    .thought-box {
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      background: rgba(167, 139, 250, 0.07);
+      border-left: 3px solid var(--purple);
+      font-size: 12px;
+      color: #ddd6fe;
+      font-family: var(--mono);
+      margin-top: 6px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 120px;
+      overflow: auto;
+    }
+
+    .citations-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 4px;
+    }
+
+    .citation-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      max-width: 320px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .artifact-card {
+      background: #080c14;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 9px 11px;
+      margin-top: 6px;
+    }
+
+    .artifact-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+      font-size: 12px;
+      font-family: var(--mono);
     }
 
     .truncate {
@@ -790,9 +1003,9 @@
         <div>
           <h1>
             Gemini Bridge
-            <span class="version-tag" id="versionTag">v0.5.0</span>
+            <span class="version-tag" id="versionTag">v0.5.1</span>
           </h1>
-          <div class="subtitle">Local Relay &amp; Built-in Workspace MCP Control Center (127.0.0.1)</div>
+          <div class="subtitle">Local Relay, Multi-Session Pool, Workspace MCP &amp; /v1 IDE Gateway (127.0.0.1)</div>
         </div>
       </div>
 
@@ -820,7 +1033,7 @@
     <!-- Status Cards -->
     <section class="cards">
       <div class="card">
-        <div class="card-label">Extension Status</div>
+        <div class="card-label">Extension Pool</div>
         <div class="card-value" id="cardExtStatus">Offline</div>
         <div class="card-meta" id="cardExtMeta">Waiting for Chrome/Edge extension...</div>
       </div>
@@ -844,83 +1057,152 @@
 
       <div class="card">
         <div class="card-label">Supported Providers</div>
-        <div class="card-value" id="cardProviders" style="gap: 6px;">
+        <div class="card-value" id="cardProviders" style="gap: 5px;">
           <span class="badge badge-gemini">gemini</span>
           <span class="badge badge-chatgpt">chatgpt</span>
+          <span class="badge badge-claude">claude</span>
+          <span class="badge badge-deepseek">deepseek</span>
+          <span class="badge badge-kimi">kimi</span>
+          <span class="badge badge-grok">grok</span>
         </div>
         <div class="card-meta" id="cardWorkersMeta">Workers: 0 · Prefix: (none)</div>
       </div>
     </section>
 
-    <!-- Config + Built-in Workspace MCP -->
-    <div class="grid-2">
-      <!-- Relay & Prefix Config -->
-      <section class="panel">
-        <div class="panel-header">
-          <div>
-            <h2 class="panel-title">Relay &amp; Prefix Config</h2>
-            <p class="panel-desc">Hot-updated and persisted in <code>state.json</code> without restarting relay.</p>
-          </div>
-          <button type="button" class="btn-sm" id="reloadConfigBtn">Reload</button>
+    <!-- Multi-Session Browser Extension Pool -->
+    <section class="panel" id="extSessionsPanel" style="padding: 14px 18px;">
+      <div class="panel-header" style="margin-bottom: 10px;">
+        <div>
+          <h2 class="panel-title" style="font-size: 14px;">
+            Connected Browser Sessions <span class="version-tag" id="extSessionsCountTag">0</span>
+          </h2>
+          <p class="panel-desc">Multi-profile browser pool with per-session provider tab detection and automatic rate-limit failover.</p>
         </div>
+      </div>
+      <div id="extSessionsList" class="sessions-grid">
+        <div style="color: var(--text-dim); font-size: 12.5px;">No browser extension sessions connected. Load <code>extension/</code> in Chrome or Edge.</div>
+      </div>
+    </section>
 
-        <form id="configForm">
-          <div class="form-grid">
-            <div class="field full">
-              <label for="cfgPrefix">
-                Default Prompt Prefix
-                <span class="field-hint">Custom MCP connector mention, e.g. @my-workspace (or empty)</span>
-              </label>
-              <input type="text" id="cfgPrefix" class="mono" placeholder="@workspace" />
+    <!-- Left Stack (Config + Local /v1 IDE Gateway) + Right (Built-in Workspace MCP) -->
+    <div class="grid-2">
+      <div class="col-stack">
+        <!-- Relay & Prefix Config -->
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Relay &amp; Prefix Config</h2>
+              <p class="panel-desc">Hot-updated and persisted in <code>state.json</code> without restarting relay.</p>
             </div>
-
-            <div class="field">
-              <label for="cfgMinInterval">
-                Min Interval (ms)
-                <span class="field-hint">Cooldown</span>
-              </label>
-              <input type="number" id="cfgMinInterval" min="0" max="3600000" step="100" />
-            </div>
-
-            <div class="field">
-              <label for="cfgJitter">
-                Random Jitter (ms)
-                <span class="field-hint">0..jitter</span>
-              </label>
-              <input type="number" id="cfgJitter" min="0" max="3600000" step="100" />
-            </div>
-
-            <div class="field">
-              <label for="cfgDailyLimit">
-                Daily Limit
-                <span class="field-hint">0 = unlimited</span>
-              </label>
-              <input type="number" id="cfgDailyLimit" min="0" max="100000" step="1" />
-            </div>
-
-            <div class="field">
-              <label for="cfgRemotePort">
-                Workspace MCP Port
-                <span class="field-hint">1..65535</span>
-              </label>
-              <input type="number" id="cfgRemotePort" min="1" max="65535" step="1" />
-            </div>
-
-            <div class="field full">
-              <label for="cfgWorkspaceDir">
-                Workspace Directory
-                <span class="field-hint">Default root for built-in Workspace MCP</span>
-              </label>
-              <input type="text" id="cfgWorkspaceDir" class="mono" placeholder="D:\path\to\workspace" />
-            </div>
+            <button type="button" class="btn-sm" id="reloadConfigBtn">Reload</button>
           </div>
 
-          <div class="form-actions">
-            <span class="inline-msg" id="configMsg"></span>
-            <button type="submit" class="btn-primary" id="saveConfigBtn">Save Config</button>
+          <form id="configForm">
+            <div class="form-grid">
+              <div class="field full">
+                <label for="cfgPrefix">
+                  Default Prompt Prefix
+                  <span class="field-hint">Custom MCP connector mention, e.g. @my-workspace (or empty)</span>
+                </label>
+                <input type="text" id="cfgPrefix" class="mono" placeholder="@workspace" />
+              </div>
+
+              <div class="field">
+                <label for="cfgMinInterval">
+                  Min Interval (ms)
+                  <span class="field-hint">Cooldown</span>
+                </label>
+                <input type="number" id="cfgMinInterval" min="0" max="3600000" step="100" />
+              </div>
+
+              <div class="field">
+                <label for="cfgJitter">
+                  Random Jitter (ms)
+                  <span class="field-hint">0..jitter</span>
+                </label>
+                <input type="number" id="cfgJitter" min="0" max="3600000" step="100" />
+              </div>
+
+              <div class="field">
+                <label for="cfgDailyLimit">
+                  Daily Limit
+                  <span class="field-hint">0 = unlimited</span>
+                </label>
+                <input type="number" id="cfgDailyLimit" min="0" max="100000" step="1" />
+              </div>
+
+              <div class="field">
+                <label for="cfgRemotePort">
+                  Workspace MCP Port
+                  <span class="field-hint">1..65535</span>
+                </label>
+                <input type="number" id="cfgRemotePort" min="1" max="65535" step="1" />
+              </div>
+
+              <div class="field full">
+                <label for="cfgWorkspaceDir">
+                  Workspace Directory
+                  <span class="field-hint">Default root for built-in Workspace MCP</span>
+                </label>
+                <input type="text" id="cfgWorkspaceDir" class="mono" placeholder="/path/to/workspace" />
+              </div>
+            </div>
+
+            <div class="form-actions">
+              <span class="inline-msg" id="configMsg"></span>
+              <button type="submit" class="btn-primary" id="saveConfigBtn">Save Config</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Local /v1 IDE Gateway Quick-Connect Card -->
+        <section class="panel" id="ideGatewayPanel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">
+                Local <code>/v1</code> IDE Gateway
+                <span class="version-tag" id="gatewayModelsCountTag">0 models</span>
+              </h2>
+              <p class="panel-desc">OpenAI &amp; Anthropic-compatible local endpoints with SSE streaming &amp; multi-turn tab reuse.</p>
+            </div>
+            <button type="button" class="btn-sm" id="refreshGatewayModelsBtn">Refresh Models</button>
           </div>
-        </form>
-      </section>
+
+          <div class="kv-list">
+            <div class="kv-row">
+              <div class="kv-label">
+                <span>OpenAI / Cursor / Cline / Continue Base URL</span>
+                <span class="field-hint">POST /v1/chat/completions</span>
+              </div>
+              <div class="copy-box">
+                <code id="gatewayOpenaiBaseUrl">http://127.0.0.1:8765/v1</code>
+                <button type="button" class="btn-sm" data-copy-target="gatewayOpenaiBaseUrl">Copy</button>
+              </div>
+            </div>
+
+            <div class="kv-row">
+              <div class="kv-label">
+                <span>Anthropic / Claude Code Base URL</span>
+                <span class="field-hint">POST /v1/messages</span>
+              </div>
+              <div class="copy-box">
+                <code id="gatewayAnthropicBaseUrl">http://127.0.0.1:8765</code>
+                <button type="button" class="btn-sm" data-copy-target="gatewayAnthropicBaseUrl">Copy</button>
+              </div>
+            </div>
+
+            <div class="kv-row">
+              <div class="kv-label">
+                <span>Live Model IDs (<code>GET /v1/models</code>)</span>
+                <span class="field-hint" id="gatewayAuthHint">Click any model ID to copy</span>
+              </div>
+              <div class="chip-list" id="gatewayModelsList">
+                <span class="field-hint">Loading models from /v1/models...</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
 
       <!-- Built-in Workspace MCP -->
       <section class="panel">
@@ -992,6 +1274,22 @@
               <code id="mcpOauthDiscoveryUrl">-</code>
               <button type="button" class="btn-sm" data-copy-target="mcpOauthDiscoveryUrl">Copy</button>
             </div>
+          </div>
+
+          <div class="kv-row">
+            <div class="kv-label">
+              <span>Workspace MCP Token</span>
+              <span class="field-hint">Owner token for Bearer auth &amp; public OAuth consent</span>
+            </div>
+            <div class="copy-box">
+              <code id="mcpWorkspaceToken">-</code>
+              <button type="button" class="btn-sm" id="toggleMcpTokenMaskBtn">Show</button>
+              <button type="button" class="btn-sm" id="copyMcpTokenBtn">Copy</button>
+            </div>
+          </div>
+
+          <div class="security-hint" id="oauthSecurityHint">
+            <strong>OAuth Tunnel Security:</strong> Approving <code>/oauth/authorize</code> over a public tunnel requires entering the <strong>Workspace MCP Token</strong> shown in this console as owner verification (direct loopback <code>127.0.0.1</code> approvals do not require manual token entry).
           </div>
 
           <div class="kv-row">
@@ -1068,7 +1366,7 @@
 
       <form id="addProjectForm" class="project-add-bar">
         <input type="text" id="projNameInput" placeholder="Project name (e.g. backend)" maxlength="64" autocomplete="off" />
-        <input type="text" id="projPathInput" class="mono" placeholder="Absolute path (e.g. D:\repos\backend)" autocomplete="off" />
+        <input type="text" id="projPathInput" class="mono" placeholder="Absolute path (e.g. /repos/backend)" autocomplete="off" />
         <button type="submit" class="btn-primary" id="addProjectBtn">Add</button>
       </form>
 
@@ -1085,6 +1383,38 @@
           </thead>
           <tbody id="projectsTbody">
             <tr><td colspan="5" class="empty-row">No projects registered yet</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Git Worktrees Lifecycle Manager -->
+    <section class="panel" id="worktreesPanel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Git Worktrees <span class="version-tag" id="worktreesCountTag">0</span></h2>
+          <p class="panel-desc">Inspect colorized unified diffs, fast-forward/merge worker branches, or clean up isolated <code>gb-worker-*</code> git worktrees.</p>
+        </div>
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <span class="inline-msg" id="worktreeMsg"></span>
+          <button type="button" class="btn-sm" id="refreshWorktreesBtn">Refresh Worktrees</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Worktree ID / Branch</th>
+              <th>Source Repo</th>
+              <th>Worktree Path</th>
+              <th>Task / Worker</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="worktreesTbody">
+            <tr><td colspan="6" class="empty-row">No managed git worktrees yet</td></tr>
           </tbody>
         </table>
       </div>
@@ -1124,25 +1454,101 @@
       <div class="panel-header">
         <div>
           <h2 class="panel-title">Quick Probe &amp; Async Task Submit</h2>
-          <p class="panel-desc">Verify browser tab readiness or enqueue an async worker task directly.</p>
+          <p class="panel-desc">Verify browser tab health, probe available models, or enqueue a multi-provider worker task with model/thinking/mode &amp; worktree controls.</p>
         </div>
       </div>
 
       <div class="probe-bar">
-        <button type="button" id="probeGeminiBtn">Probe Gemini</button>
-        <button type="button" id="probeChatgptBtn">Probe ChatGPT</button>
+        <select id="probeProvider" class="mono" aria-label="Probe Provider">
+          <option value="gemini">gemini</option>
+          <option value="chatgpt">chatgpt</option>
+          <option value="claude">claude</option>
+          <option value="deepseek">deepseek</option>
+          <option value="kimi">kimi</option>
+          <option value="grok">grok</option>
+        </select>
+        <button type="button" class="btn-primary" id="probeSelectedBtn">Probe Tab</button>
+        <button type="button" id="probeModelsBtn" title="POST /probe with { probeModels: true }">Probe Models</button>
+        <button type="button" class="btn-sm" id="probeGeminiBtn">Probe Gemini</button>
+        <button type="button" class="btn-sm" id="probeChatgptBtn">Probe ChatGPT</button>
         <span class="inline-msg" id="probeMsg"></span>
         <button type="button" class="btn-sm" id="clearProbeBtn" style="display: none; margin-left: auto;">Hide Output</button>
       </div>
       <pre class="code-pre" id="probeOutput" style="display: none; margin-bottom: 16px;"></pre>
 
       <form id="submitForm">
-        <div class="form-grid">
+        <div class="form-grid-3">
           <div class="field">
             <label for="taskProvider">Provider</label>
-            <select id="taskProvider">
+            <select id="taskProvider" class="mono">
               <option value="gemini">gemini</option>
               <option value="chatgpt">chatgpt</option>
+              <option value="claude">claude</option>
+              <option value="deepseek">deepseek</option>
+              <option value="kimi">kimi</option>
+              <option value="grok">grok</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="taskFallbackProviders">
+              Fallback Providers
+              <span class="field-hint">Auto-failover list</span>
+            </label>
+            <input type="text" id="taskFallbackProviders" class="mono" placeholder="e.g. chatgpt, claude" />
+          </div>
+
+          <div class="field">
+            <label for="taskModel">
+              Model
+              <span class="field-hint">Optional tier / preset</span>
+            </label>
+            <input type="text" id="taskModel" class="mono" list="taskModelPresets" placeholder="e.g. Neon, 2.5 Pro, o3, Sonnet 4" />
+            <datalist id="taskModelPresets">
+              <option value="Neon"></option>
+              <option value="Carbon"></option>
+              <option value="Hydrogen"></option>
+              <option value="2.5 Pro"></option>
+              <option value="2.5 Flash"></option>
+              <option value="Deep Think"></option>
+              <option value="o3"></option>
+              <option value="o4-mini"></option>
+              <option value="GPT-4.5"></option>
+              <option value="GPT-4o"></option>
+              <option value="Claude Sonnet 4"></option>
+              <option value="Claude Opus 4"></option>
+              <option value="Claude 3.7 Sonnet"></option>
+              <option value="DeepSeek-R1"></option>
+              <option value="DeepSeek-V3"></option>
+              <option value="Kimi k1.5"></option>
+              <option value="Grok 3"></option>
+            </datalist>
+          </div>
+
+          <div class="field">
+            <label for="taskThinkingLevel">
+              Thinking Level
+              <span class="field-hint">Reasoning effort</span>
+            </label>
+            <select id="taskThinkingLevel" class="mono">
+              <option value="">(provider default)</option>
+              <option value="auto">auto</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="taskMode">
+              Mode
+              <span class="field-hint">Web tool chip</span>
+            </label>
+            <select id="taskMode" class="mono">
+              <option value="default">default</option>
+              <option value="deep_research">deep_research</option>
+              <option value="canvas">canvas</option>
+              <option value="web_search">web_search</option>
             </select>
           </div>
 
@@ -1154,12 +1560,32 @@
             <input type="text" id="taskPrefix" class="mono" placeholder="(inherit default prefix)" />
           </div>
 
-          <div class="field full">
-            <label for="taskWorktree">
-              Worktree Path
-              <span class="field-hint">Optional isolated git worktree</span>
+          <div class="field">
+            <label for="taskRepo">
+              Target Repo (<code>repo</code>)
+              <span class="field-hint">For managed worktree</span>
             </label>
-            <input type="text" id="taskWorktree" class="mono" placeholder="e.g. D:\repo-worktrees\feat-x" />
+            <input type="text" id="taskRepo" class="mono" list="registeredProjectPaths" placeholder="(defaults to active workspace)" />
+            <datalist id="registeredProjectPaths"></datalist>
+          </div>
+
+          <div class="field">
+            <label for="taskCreateWorktree">
+              Managed Worktree
+              <span class="field-hint"><code>createWorktree: true</code></span>
+            </label>
+            <label class="toggle-label" style="height: 35px; width: 100%;">
+              <input type="checkbox" id="taskCreateWorktree" />
+              <span>Auto-create isolated git worktree</span>
+            </label>
+          </div>
+
+          <div class="field">
+            <label for="taskWorktree">
+              Existing Worktree Path
+              <span class="field-hint">Optional manual path</span>
+            </label>
+            <input type="text" id="taskWorktree" class="mono" placeholder="e.g. /repo-worktrees/feat-x" />
           </div>
 
           <div class="field full">
@@ -1202,12 +1628,12 @@
       </div>
     </section>
 
-    <!-- Recent Tasks Table -->
+    <!-- Active & Recent Tasks Table -->
     <section class="panel">
       <div class="panel-header">
         <div>
-          <h2 class="panel-title">Recent Tasks <span class="version-tag" id="tasksCountTag">0</span></h2>
-          <p class="panel-desc">Click any task row to inspect full text output, structured resultJson, or errors.</p>
+          <h2 class="panel-title">Active &amp; Recent Tasks <span class="version-tag" id="tasksCountTag">0</span></h2>
+          <p class="panel-desc">Live streaming progress (phase, thought summary &amp; partial text), model/thinking/mode badges, failover history, citations, and artifacts.</p>
         </div>
       </div>
       <div class="table-wrap">
@@ -1215,11 +1641,11 @@
           <thead>
             <tr>
               <th>Task ID</th>
-              <th>Status</th>
-              <th>Provider</th>
+              <th>Status &amp; Phase</th>
+              <th>Provider &amp; Config</th>
               <th>Worker</th>
               <th>Done Marker</th>
-              <th>Prompt</th>
+              <th>Prompt / Live Stream</th>
               <th>Actions</th>
             </tr>
           </thead>
@@ -1236,14 +1662,24 @@
   <script>
     (() => {
       const TOKEN_KEY = 'gb_bridge_token';
+      const ALL_PROVIDERS = ['gemini', 'chatgpt', 'claude', 'deepseek', 'kimi', 'grok'];
       const expandedTasks = new Set();
+      const collapsedRunningTasks = new Set();
       const expandedAudits = new Set();
+      const expandedWorktreeDiffs = new Map(); // wtId -> { diff, stat, loading }
       let lastAuditEntries = [];
+      let lastTasksList = [];
+      let lastWorktreesList = [];
+      let lastArtifactMap = new Map(); // artifactKey -> content string
+      let rawWorkspaceMcpToken = '';
+      let showWorkspaceMcpToken = false;
       let currentReadOnly = false;
       let configDirty = false;
       let configLoadedOnce = false;
       let autoRefreshTimer = null;
       let toastTimer = null;
+      let activeSseTaskId = null;
+      let activeEventSource = null;
 
       const $ = (id) => document.getElementById(id);
 
@@ -1267,6 +1703,34 @@
           .replace(/'/g, '&#39;');
       }
 
+      function safeHref(url) {
+        if (typeof url !== 'string' || !url.trim()) return '';
+        try {
+          const u = new URL(url.trim(), window.location.origin);
+          if (u.protocol === 'http:' || u.protocol === 'https:') return u.href;
+        } catch (_) { /* ignore */ }
+        return '';
+      }
+
+      async function copyText(text, label = 'Copied to clipboard') {
+        if (!text || text === '-') return;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+          } else {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+          }
+          showToast(label, 'ok');
+        } catch (_) {
+          showToast('Copy failed', 'err');
+        }
+      }
+
       function showToast(msg, kind = '') {
         const el = $('toast');
         el.textContent = msg;
@@ -1284,16 +1748,30 @@
         }
       }
 
+      function maskSecret(tok) {
+        if (!tok) return '-';
+        if (tok.length <= 8) return '••••••••';
+        return tok.slice(0, 4) + '••••••••••••' + tok.slice(-4);
+      }
+
+      // Strict JSON Content-Type guard: EVERY POST / DELETE / PUT / PATCH sends
+      // 'Content-Type': 'application/json' and a valid JSON body (default '{}').
       async function api(method, path, body) {
+        const upperMethod = String(method || 'GET').toUpperCase();
+        const isMutating = upperMethod === 'POST' || upperMethod === 'DELETE' || upperMethod === 'PUT' || upperMethod === 'PATCH';
         const headers = {};
-        if (body !== undefined) headers['content-type'] = 'application/json';
+        let serializedBody;
+        if (isMutating || body !== undefined) {
+          headers['Content-Type'] = 'application/json';
+          serializedBody = JSON.stringify(body !== undefined ? body : {});
+        }
         const token = getToken();
         if (token) headers['x-bridge-token'] = token;
 
         const res = await fetch(path, {
-          method,
+          method: upperMethod,
           headers,
-          body: body !== undefined ? JSON.stringify(body) : undefined,
+          body: serializedBody,
         });
 
         let json = null;
@@ -1306,25 +1784,136 @@
         return { status: res.status, ok: res.ok && json && json.ok !== false, json };
       }
 
+      function normalizeSessionsFromStatus(s) {
+        if (Array.isArray(s.extensionSessions) && s.extensionSessions.length > 0) {
+          return s.extensionSessions.map((sess, idx) => {
+            const hello = (sess && sess.hello && typeof sess.hello === 'object') ? sess.hello : {};
+            const sessionId = sess.sessionId || hello.sessionId || sess.id || ('session-' + (idx + 1));
+            const version = sess.version || hello.version || '';
+            const rawProviders = Array.isArray(sess.availableProviders)
+              ? sess.availableProviders
+              : (Array.isArray(hello.availableProviders) ? hello.availableProviders : (Array.isArray(sess.providers) ? sess.providers : []));
+            const isBusy = Boolean(sess.busy || sess.current || sess.activeTaskId || sess.state === 'busy' || sess.status === 'busy');
+            const activeTaskId = sess.activeTaskId || (sess.current && sess.current.taskId) || null;
+            return {
+              sessionId: String(sessionId),
+              version: String(version || ''),
+              availableProviders: rawProviders.map((p) => String(p).toLowerCase()),
+              busy: isBusy,
+              activeTaskId,
+              connectedAt: sess.connectedAt || null,
+            };
+          });
+        }
+        if (s.extensionConnected && s.extension) {
+          const hello = (s.extension.hello && typeof s.extension.hello === 'object') ? s.extension.hello : {};
+          const rawProviders = Array.isArray(s.extension.availableProviders)
+            ? s.extension.availableProviders
+            : (Array.isArray(hello.availableProviders) ? hello.availableProviders : []);
+          return [{
+            sessionId: String(s.extension.sessionId || hello.sessionId || 'primary'),
+            version: String(hello.version || ''),
+            availableProviders: rawProviders.map((p) => String(p).toLowerCase()),
+            busy: Boolean(s.current || s.activeTaskId),
+            activeTaskId: s.activeTaskId || null,
+            connectedAt: s.extension.connectedAt || null,
+          }];
+        }
+        return [];
+      }
+
+      function renderExtensionSessions(sessions) {
+        $('extSessionsCountTag').textContent = String(sessions.length);
+        const container = $('extSessionsList');
+        if (!sessions.length) {
+          container.innerHTML = '<div style="color: var(--text-dim); font-size: 12.5px;">No browser extension sessions connected. Load <code>extension/</code> in Chrome or Edge.</div>';
+          return;
+        }
+        container.innerHTML = sessions.map((sess) => {
+          const verTag = sess.version ? `<span class="version-tag">v${esc(sess.version)}</span>` : '';
+          const stateBadge = sess.busy
+            ? `<span class="badge badge-busy"><span class="pulse-dot"></span>busy${sess.activeTaskId ? ' · ' + esc(sess.activeTaskId) : ''}</span>`
+            : '<span class="badge badge-idle">idle</span>';
+          const provHtml = sess.availableProviders.length
+            ? sess.availableProviders.map((p) => `<span class="badge badge-${esc(p)}">${esc(p)}</span>`).join('')
+            : '<span class="field-hint">no open provider tabs reported</span>';
+          const sinceStr = sess.connectedAt ? ('connected ' + fmtTime(sess.connectedAt)) : '';
+          return `
+            <div class="session-card ${sess.busy ? 'busy' : ''}">
+              <div class="session-head">
+                <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+                  <span class="session-id" title="${esc(sess.sessionId)}">${esc(sess.sessionId)}</span>
+                  ${verTag}
+                </div>
+                ${stateBadge}
+              </div>
+              <div class="session-providers">${provHtml}</div>
+              ${sinceStr ? `<div class="field-hint" style="font-family:var(--mono);">${esc(sinceStr)}</div>` : ''}
+            </div>
+          `;
+        }).join('');
+      }
+
+      function updateGatewayBaseUrls(port, tokenRequired) {
+        const p = port || window.location.port || '8765';
+        $('gatewayOpenaiBaseUrl').textContent = `http://127.0.0.1:${p}/v1`;
+        $('gatewayAnthropicBaseUrl').textContent = `http://127.0.0.1:${p}`;
+        $('gatewayAuthHint').textContent = tokenRequired
+          ? 'API Key: use GB_TOKEN · Click any model to copy'
+          : 'API Key: any string on loopback · Click model to copy';
+      }
+
+      function renderGatewayModels(respJson) {
+        const container = $('gatewayModelsList');
+        let rawList = [];
+        if (respJson) {
+          if (Array.isArray(respJson.data)) rawList = respJson.data;
+          else if (respJson.data && Array.isArray(respJson.data.models)) rawList = respJson.data.models;
+          else if (respJson.data && Array.isArray(respJson.data.data)) rawList = respJson.data.data;
+          else if (Array.isArray(respJson.models)) rawList = respJson.models;
+        }
+        const modelIds = rawList
+          .map((m) => (typeof m === 'string' ? m : (m && (m.id || m.name))))
+          .filter(Boolean);
+        $('gatewayModelsCountTag').textContent = modelIds.length + (modelIds.length === 1 ? ' model' : ' models');
+        if (!modelIds.length) {
+          container.innerHTML = '<span class="field-hint">No models returned from GET /v1/models yet</span>';
+          return;
+        }
+        container.innerHTML = modelIds.map((id) =>
+          `<button type="button" class="model-chip" data-copy-model="${esc(id)}" title="Click to copy model ID: ${esc(id)}">${esc(id)}</button>`
+        ).join('');
+      }
+
       function renderStatus(s) {
         if (!s) return;
-        $('versionTag').textContent = 'v' + (s.version || '0.5.0');
+        const ver = s.version || '0.5.1';
+        $('versionTag').textContent = 'v' + ver;
+        document.title = `Gemini Bridge v${ver} — Local Relay Dashboard`;
 
-        const connected = !!s.extensionConnected;
-        const extVer = s.extension && s.extension.hello && s.extension.hello.version
+        updateGatewayBaseUrls(s.port, !!s.tokenRequired);
+
+        const sessions = normalizeSessionsFromStatus(s);
+        renderExtensionSessions(sessions);
+
+        const connected = !!s.extensionConnected || sessions.length > 0;
+        const primaryVer = (s.extension && s.extension.hello && s.extension.hello.version)
           ? 'v' + s.extension.hello.version
-          : '';
+          : (sessions[0] && sessions[0].version ? 'v' + sessions[0].version : '');
+        const busyCount = sessions.filter((x) => x.busy).length;
 
         const pill = $('extPill');
         pill.className = 'pill ' + (connected ? 'online' : 'offline');
         $('extPillText').textContent = connected
-          ? ('Extension Online' + (extVer ? ' · ' + extVer : ''))
+          ? (`Extension Online${sessions.length > 1 ? ' (' + sessions.length + ' sessions)' : ''}${primaryVer ? ' · ' + primaryVer : ''}`)
           : 'Extension Offline';
 
-        $('cardExtStatus').textContent = connected ? 'Online' : 'Offline';
+        $('cardExtStatus').textContent = connected
+          ? (sessions.length > 1 ? `Online · ${sessions.length} profiles` : 'Online')
+          : 'Offline';
         $('cardExtStatus').style.color = connected ? 'var(--green)' : 'var(--red)';
         $('cardExtMeta').textContent = connected
-          ? ((extVer ? extVer + ' · ' : '') + 'since ' + fmtTime(s.extension && s.extension.connectedAt))
+          ? `${sessions.length} session${sessions.length === 1 ? '' : 's'} (${busyCount} busy, ${sessions.length - busyCount} idle)${primaryVer ? ' · ' + primaryVer : ''}`
           : 'Load extension/ in Chrome or Edge';
 
         const asks = Number(s.dailyAsks || 0);
@@ -1349,7 +1938,9 @@
           : (s.current ? s.current.cmd : 'idle');
         $('cardQueueMeta').textContent = 'Active: ' + activeLabel + ' · Completed: ' + (s.asksCompleted || 0);
 
-        const providers = Array.isArray(s.supportedProviders) ? s.supportedProviders : ['gemini', 'chatgpt'];
+        const providers = Array.isArray(s.supportedProviders) && s.supportedProviders.length
+          ? s.supportedProviders
+          : ALL_PROVIDERS;
         $('cardProviders').innerHTML = providers.map((p) =>
           `<span class="badge badge-${esc(p)}">${esc(p)}</span>`
         ).join('');
@@ -1358,6 +1949,64 @@
 
         if (s.tokenRequired && !getToken()) {
           $('authBar').classList.add('visible');
+        }
+
+        syncActiveTaskStream(s.activeTaskId || null);
+      }
+
+      function syncActiveTaskStream(activeTaskId) {
+        // Use SSE /tasks/:id/stream for sub-second streaming progress when no custom token header is required
+        if (!activeTaskId || getToken() || typeof EventSource === 'undefined') {
+          if (activeEventSource) {
+            try { activeEventSource.close(); } catch (_) { /* ignore */ }
+            activeEventSource = null;
+            activeSseTaskId = null;
+          }
+          return;
+        }
+        if (activeSseTaskId === activeTaskId && activeEventSource) return;
+        if (activeEventSource) {
+          try { activeEventSource.close(); } catch (_) { /* ignore */ }
+          activeEventSource = null;
+        }
+        activeSseTaskId = activeTaskId;
+        try {
+          const es = new EventSource('/tasks/' + encodeURIComponent(activeTaskId) + '/stream');
+          activeEventSource = es;
+          const applyProgressFrame = (ev) => {
+            try {
+              const payload = JSON.parse(ev.data);
+              const target = lastTasksList.find((t) => t.taskId === activeTaskId);
+              if (target && payload) {
+                if (payload.progress) target.progress = payload.progress;
+                else if (payload.phase || payload.partialText !== undefined || payload.textLen !== undefined) {
+                  target.progress = { ...(target.progress || {}), ...payload };
+                }
+                if (payload.status) target.status = payload.status;
+                renderTasks(lastTasksList);
+              }
+            } catch (_) { /* ignore malformed frame */ }
+          };
+          es.addEventListener('progress', applyProgressFrame);
+          es.onmessage = applyProgressFrame;
+          es.addEventListener('done', () => {
+            try { es.close(); } catch (_) { /* ignore */ }
+            if (activeEventSource === es) {
+              activeEventSource = null;
+              activeSseTaskId = null;
+            }
+            refreshAll();
+          });
+          es.onerror = () => {
+            try { es.close(); } catch (_) { /* ignore */ }
+            if (activeEventSource === es) {
+              activeEventSource = null;
+              activeSseTaskId = null;
+            }
+          };
+        } catch (_) {
+          activeEventSource = null;
+          activeSseTaskId = null;
         }
       }
 
@@ -1394,6 +2043,19 @@
         }
       }
 
+      function renderWorkspaceMcpTokenDisplay() {
+        const el = $('mcpWorkspaceToken');
+        const btn = $('toggleMcpTokenMaskBtn');
+        if (!el || !btn) return;
+        if (!rawWorkspaceMcpToken) {
+          el.textContent = '-';
+          btn.textContent = 'Show';
+          return;
+        }
+        el.textContent = showWorkspaceMcpToken ? rawWorkspaceMcpToken : maskSecret(rawWorkspaceMcpToken);
+        btn.textContent = showWorkspaceMcpToken ? 'Hide' : 'Show';
+      }
+
       function renderRemoteMcp(m) {
         if (!m) return;
         const running = !!m.running;
@@ -1406,6 +2068,9 @@
         $('mcpStartBtn').disabled = running;
         $('mcpStopBtn').disabled = !running;
         renderReadOnlyButton(!!m.readOnly);
+
+        rawWorkspaceMcpToken = typeof m.token === 'string' ? m.token : '';
+        renderWorkspaceMcpTokenDisplay();
 
         $('mcpSecretUrl').textContent = m.secretPathUrl || '-';
         $('mcpEndpointUrl').textContent = m.endpointUrl || '-';
@@ -1456,14 +2121,16 @@
           return;
         }
         tbody.innerHTML = list.map((w) => {
-          const urlCell = w.geminiUrl
-            ? `<a href="${esc(w.geminiUrl)}" target="_blank" rel="noopener noreferrer" class="truncate mono-cell" title="${esc(w.geminiUrl)}">${esc(w.geminiUrl)}</a>`
+          const href = safeHref(w.geminiUrl || w.chatUrl);
+          const urlCell = href
+            ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" class="truncate mono-cell" title="${esc(href)}">${esc(href)}</a>`
             : '<span style="color:var(--text-dim)">-</span>';
           const wt = [w.worktree, w.branch ? '(' + w.branch + ')' : ''].filter(Boolean).join(' ');
+          const modelBadge = w.model ? ` <span class="badge badge-model">${esc(w.model)}</span>` : '';
           return `
             <tr>
               <td class="mono-cell">${esc(w.workerId)}</td>
-              <td><span class="badge badge-${esc(w.provider || 'gemini')}">${esc(w.provider || 'gemini')}</span></td>
+              <td><span class="badge badge-${esc(w.provider || 'gemini')}">${esc(w.provider || 'gemini')}</span>${modelBadge}</td>
               <td>${urlCell}</td>
               <td class="mono-cell"><span class="truncate" title="${esc(wt)}">${esc(wt || '-')}</span></td>
               <td class="mono-cell">${esc(w.lastTaskId || '-')}</td>
@@ -1473,8 +2140,46 @@
         }).join('');
       }
 
+      function formatFailoverItem(item) {
+        if (!item) return '';
+        if (typeof item === 'string') return item;
+        const fromP = item.fromProvider || item.failedProvider || item.provider || '';
+        const toP = item.toProvider || item.nextProvider || '';
+        const fromS = item.fromSessionId || item.sessionId || '';
+        const toS = item.toSessionId || '';
+        const code = item.errorCode || item.code || item.reason || '';
+        const msg = item.message ? ` (${item.message})` : '';
+        const route = toP && fromP && toP !== fromP
+          ? `${fromP} → ${toP}`
+          : (toS && fromS && toS !== fromS ? `${fromP || 'provider'} [${fromS} → ${toS}]` : (fromP || fromS || 'attempt'));
+        return `${route}${code ? ' [' + code + ']' : ''}${msg}`;
+      }
+
+      function renderTaskBadges(t) {
+        const badges = [`<span class="badge badge-${esc(t.provider || 'gemini')}">${esc(t.provider || 'gemini')}</span>`];
+        const modelLabel = t.activeModel || t.model;
+        if (modelLabel) {
+          badges.push(`<span class="badge badge-model" title="Model">${esc(modelLabel)}</span>`);
+        }
+        const thinkLabel = t.activeThinkingLevel || t.thinkingLevel;
+        if (thinkLabel) {
+          badges.push(`<span class="badge badge-think" title="Thinking Level">think:${esc(thinkLabel)}</span>`);
+        }
+        if (t.mode && t.mode !== 'default') {
+          badges.push(`<span class="badge badge-mode" title="Mode">${esc(t.mode)}</span>`);
+        } else if (t.mode === 'default') {
+          badges.push(`<span class="badge badge-mode" style="opacity:0.7" title="Mode">default</span>`);
+        }
+        if (Array.isArray(t.failoverHistory) && t.failoverHistory.length > 0) {
+          badges.push(`<span class="badge badge-failover" title="Auto-failover triggered">failover ×${t.failoverHistory.length}</span>`);
+        }
+        return `<div style="display:flex; flex-wrap:wrap; gap:4px; align-items:center;">${badges.join('')}</div>`;
+      }
+
       function renderTasks(tasks) {
         const list = Array.isArray(tasks) ? tasks : [];
+        lastTasksList = list;
+        lastArtifactMap = new Map();
         $('tasksCountTag').textContent = String(list.length);
         const tbody = $('tasksTbody');
         if (!list.length) {
@@ -1483,54 +2188,178 @@
         }
         const rows = [];
         for (const t of list) {
-          const isExpanded = expandedTasks.has(t.taskId);
+          const prog = (t.progress && typeof t.progress === 'object') ? t.progress : null;
+          const autoExpandRunning = t.status === 'running' && prog && !collapsedRunningTasks.has(t.taskId);
+          const isExpanded = expandedTasks.has(t.taskId) || autoExpandRunning;
+
           const markerCell = t.doneMarker
             ? (t.doneMarkerSeen
               ? '<span class="badge badge-done">seen</span>'
               : '<span style="color:var(--text-dim)">pending</span>')
             : '<span style="color:var(--text-dim)">-</span>';
+
           const cancelBtn = t.status === 'queued'
             ? `<button type="button" class="btn-danger btn-sm" data-cancel-task="${esc(t.taskId)}">Cancel</button>`
             : '';
+
+          const phasePill = (prog && prog.phase)
+            ? ` <span class="badge badge-phase">${t.status === 'running' ? '<span class="pulse-dot"></span>' : ''}${esc(prog.phase)}</span>`
+            : '';
+          const lenHint = (prog && prog.textLen != null && t.status === 'running')
+            ? ` <span class="field-hint" style="font-family:var(--mono);">${esc(prog.textLen)} chars</span>`
+            : '';
+
+          const livePreviewLine = (t.status === 'running' && prog && (prog.partialText || prog.thoughtSummary))
+            ? `<div class="field-hint" style="font-family:var(--mono); color:var(--accent); max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(prog.partialText ? prog.partialText.slice(-90) : prog.thoughtSummary)}</div>`
+            : '';
+
           rows.push(`
             <tr data-toggle-task="${esc(t.taskId)}" style="cursor:pointer;">
               <td class="mono-cell">${isExpanded ? '▾ ' : '▸ '}${esc(t.taskId)}</td>
-              <td><span class="badge badge-${esc(t.status || 'failed')}">${esc(t.status || 'unknown')}</span></td>
-              <td><span class="badge badge-${esc(t.provider || 'gemini')}">${esc(t.provider || 'gemini')}</span></td>
+              <td>
+                <div style="display:flex; flex-wrap:wrap; gap:4px; align-items:center;">
+                  <span class="badge badge-${esc(t.status || 'failed')}">${esc(t.status || 'unknown')}</span>${phasePill}${lenHint}
+                </div>
+              </td>
+              <td>${renderTaskBadges(t)}</td>
               <td class="mono-cell">${esc(t.workerId || '-')}</td>
               <td>${markerCell}</td>
-              <td><span class="truncate" title="${esc(t.prompt || '')}">${esc(t.prompt || '')}</span></td>
+              <td>
+                <span class="truncate" title="${esc(t.prompt || '')}">${esc(t.prompt || '')}</span>
+                ${livePreviewLine}
+              </td>
               <td onclick="event.stopPropagation()">${cancelBtn}</td>
             </tr>
           `);
+
           if (isExpanded) {
-            const textStr = t.text ? String(t.text) : '(no reply text yet)';
+            const textStr = t.text
+              ? String(t.text)
+              : (prog && prog.partialText ? String(prog.partialText) : '(no reply text yet)');
             const resJsonStr = t.resultJson ? JSON.stringify(t.resultJson, null, 2) : '(none)';
             const errStr = t.error ? JSON.stringify(t.error, null, 2) : null;
+            const chatHref = safeHref(t.geminiUrl || t.url);
+
+            let streamHtml = '';
+            if (prog && (prog.phase || prog.thoughtSummary || prog.partialText || prog.textLen != null)) {
+              const elapsedStr = prog.elapsedMs != null ? ` · ${(Number(prog.elapsedMs) / 1000).toFixed(1)}s` : '';
+              streamHtml = `
+                <div class="stream-box">
+                  <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;">
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                      <span class="detail-block-title" style="margin:0; color:var(--accent);">Live Streaming Progress</span>
+                      ${prog.phase ? `<span class="badge badge-phase">${t.status === 'running' ? '<span class="pulse-dot"></span>' : ''}${esc(prog.phase)}</span>` : ''}
+                      <span class="mono-cell" style="font-size:11.5px; color:var(--text-muted);">${esc(prog.textLen ?? 0)} chars${esc(elapsedStr)}</span>
+                    </div>
+                    ${prog.updatedAt ? `<span class="field-hint" style="font-family:var(--mono);">updated ${esc(fmtTime(prog.updatedAt))}</span>` : ''}
+                  </div>
+                  ${prog.thoughtSummary ? `<div class="thought-box"><strong>Thought Summary:</strong> ${esc(prog.thoughtSummary)}</div>` : ''}
+                  ${prog.partialText ? `<pre class="code-pre" style="margin-top:8px; max-height:170px;">${esc(prog.partialText)}</pre>` : ''}
+                </div>
+              `;
+            }
+
+            let failoverHtml = '';
+            if (Array.isArray(t.failoverHistory) && t.failoverHistory.length > 0) {
+              failoverHtml = `
+                <div style="margin-bottom:10px; padding:8px 11px; border-radius:var(--radius-sm); background:rgba(251,191,36,0.07); border:1px solid rgba(251,191,36,0.28);">
+                  <div class="detail-block-title" style="color:var(--amber);">Failover History (${t.failoverHistory.length})</div>
+                  <div style="font-family:var(--mono); font-size:11.5px; color:#fde68a; display:flex; flex-direction:column; gap:3px;">
+                    ${t.failoverHistory.map((f, i) => `<div>#${i + 1}: ${esc(formatFailoverItem(f))}</div>`).join('')}
+                  </div>
+                </div>
+              `;
+            }
+
+            let citationsHtml = '';
+            if (Array.isArray(t.citations) && t.citations.length > 0) {
+              const pills = t.citations.map((c, idx) => {
+                const rawUrl = typeof c === 'string' ? c : (c && c.url);
+                const href = safeHref(rawUrl);
+                const label = (c && typeof c === 'object' && c.title) ? c.title : (rawUrl || ('Citation ' + (idx + 1)));
+                if (!href) return `<span class="citation-pill">${esc(label)}</span>`;
+                return `<a class="citation-pill" href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="${esc(href)}">[${idx + 1}] ${esc(label)}</a>`;
+              }).join('');
+              citationsHtml = `
+                <div style="margin-top:10px;">
+                  <div class="detail-block-title">Extracted Citations (${t.citations.length})</div>
+                  <div class="citations-list">${pills}</div>
+                </div>
+              `;
+            }
+
+            let artifactsHtml = '';
+            if (Array.isArray(t.artifacts) && t.artifacts.length > 0) {
+              const cards = t.artifacts.map((art, idx) => {
+                const artKey = `${t.taskId}-art-${idx}`;
+                const content = String((art && art.content) || '');
+                lastArtifactMap.set(artKey, content);
+                const title = (art && art.title) ? art.title : `Artifact #${idx + 1}`;
+                const lang = (art && art.lang) ? art.lang : 'text';
+                return `
+                  <div class="artifact-card">
+                    <div class="artifact-header">
+                      <div style="display:flex; align-items:center; gap:6px;">
+                        <strong>${esc(title)}</strong>
+                        <span class="badge badge-mode">${esc(lang)}</span>
+                      </div>
+                      <button type="button" class="btn-sm" data-copy-artifact="${esc(artKey)}">Copy Artifact</button>
+                    </div>
+                    <pre class="code-pre" style="margin-top:0; max-height:180px;">${esc(content)}</pre>
+                  </div>
+                `;
+              }).join('');
+              artifactsHtml = `
+                <div style="margin-top:10px;">
+                  <div class="detail-block-title">Extracted Artifacts (${t.artifacts.length})</div>
+                  ${cards}
+                </div>
+              `;
+            }
+
+            let interactiveHtml = '';
+            if (t.interactiveCard && typeof t.interactiveCard === 'object') {
+              interactiveHtml = `
+                <div style="margin-top:10px; padding:8px 11px; border-radius:var(--radius-sm); background:rgba(167,139,250,0.09); border:1px solid rgba(167,139,250,0.35);">
+                  <div class="detail-block-title" style="color:var(--purple);">Interactive Card (${esc(t.interactiveCard.kind || 'prompt')})</div>
+                  <div style="font-size:12px;">${esc(t.interactiveCard.prompt || JSON.stringify(t.interactiveCard))}</div>
+                </div>
+              `;
+            }
+
             rows.push(`
               <tr class="detail-row">
                 <td colspan="7">
                   <div style="margin-bottom:8px; font-size:12px; color:var(--text-muted); font-family:var(--mono);">
                     created=${esc(fmtTime(t.createdAt))} · started=${esc(fmtTime(t.startedAt))} · finished=${esc(fmtTime(t.finishedAt))}
+                    ${t.activeModel || t.model ? ' · model=' + esc(t.activeModel || t.model) : ''}
+                    ${t.activeThinkingLevel || t.thinkingLevel ? ' · thinking=' + esc(t.activeThinkingLevel || t.thinkingLevel) : ''}
+                    ${t.mode ? ' · mode=' + esc(t.mode) : ''}
                     ${t.worktree ? ' · worktree=' + esc(t.worktree) : ''}
-                    ${t.geminiUrl ? ` · <a href="${esc(t.geminiUrl)}" target="_blank" rel="noopener noreferrer">Open Chat</a>` : ''}
+                    ${t.branch ? ' (' + esc(t.branch) + ')' : ''}
+                    ${chatHref ? ` · <a href="${esc(chatHref)}" target="_blank" rel="noopener noreferrer">Open Chat</a>` : ''}
                   </div>
+                  ${streamHtml}
+                  ${failoverHtml}
                   <div class="detail-grid">
                     <div>
                       <div class="detail-block-title">Reply Text</div>
-                      <pre class="code-pre" style="margin-top:0; max-height:200px;">${esc(textStr)}</pre>
+                      <pre class="code-pre" style="margin-top:0; max-height:220px;">${esc(textStr)}</pre>
                     </div>
                     <div>
                       <div class="detail-block-title">Result JSON (${esc(t.resultFile || '')})</div>
-                      <pre class="code-pre" style="margin-top:0; max-height:200px;">${esc(resJsonStr)}</pre>
+                      <pre class="code-pre" style="margin-top:0; max-height:220px;">${esc(resJsonStr)}</pre>
                     </div>
                     ${errStr ? `
                       <div>
                         <div class="detail-block-title" style="color:var(--red)">Error</div>
-                        <pre class="code-pre" style="margin-top:0; max-height:200px; border-color:rgba(248,113,113,0.4);">${esc(errStr)}</pre>
+                        <pre class="code-pre" style="margin-top:0; max-height:220px; border-color:rgba(248,113,113,0.4);">${esc(errStr)}</pre>
                       </div>
                     ` : ''}
                   </div>
+                  ${interactiveHtml}
+                  ${citationsHtml}
+                  ${artifactsHtml}
                 </td>
               </tr>
             `);
@@ -1542,6 +2371,12 @@
       function renderProjects(inv) {
         const list = inv && Array.isArray(inv.projects) ? inv.projects : [];
         $('projectsCountTag').textContent = String(list.length);
+
+        const dl = $('registeredProjectPaths');
+        if (dl) {
+          dl.innerHTML = list.map((p) => `<option value="${esc(p.path)}">${esc(p.name)}</option>`).join('');
+        }
+
         const tbody = $('projectsTbody');
         if (!list.length) {
           tbody.innerHTML = '<tr><td colspan="5" class="empty-row">No projects registered yet</td></tr>';
@@ -1571,6 +2406,103 @@
             </tr>
           `;
         }).join('');
+      }
+
+      function extractWorktreesList(respJson) {
+        if (!respJson) return [];
+        const d = respJson.data !== undefined ? respJson.data : respJson;
+        if (Array.isArray(d)) return d;
+        if (d && Array.isArray(d.worktrees)) return d.worktrees;
+        return [];
+      }
+
+      function renderWorktrees(worktrees) {
+        const list = Array.isArray(worktrees) ? worktrees : [];
+        lastWorktreesList = list;
+        $('worktreesCountTag').textContent = String(list.length);
+        const tbody = $('worktreesTbody');
+        if (!list.length) {
+          tbody.innerHTML = '<tr><td colspan="6" class="empty-row">No managed git worktrees yet</td></tr>';
+          return;
+        }
+
+        const rows = [];
+        for (const wt of list) {
+          const wtId = String(wt.id || wt.worktreeId || wt.name || wt.branch || wt.taskId || '');
+          const branch = wt.branch || wt.gitBranch || '';
+          const repo = wt.repo || wt.repoPath || wt.sourceRepo || '-';
+          const wtPath = wt.path || wt.worktree || wt.worktreePath || '-';
+          const taskRef = [wt.taskId, wt.workerId].filter(Boolean).join(' / ') || '-';
+          const rawStatus = wt.status || (wt.merged ? 'merged' : (wt.exists === false ? 'removed' : 'active'));
+          const dirtyBadge = wt.dirty ? ' <span class="badge badge-dirty">dirty</span>' : '';
+          const statHint = wt.diffStat || wt.stat || wt.summary || '';
+          const diffState = expandedWorktreeDiffs.get(wtId);
+          const isMergedOrGone = rawStatus === 'merged' || rawStatus === 'removed' || wt.exists === false;
+
+          rows.push(`
+            <tr>
+              <td class="mono-cell">
+                <div><strong>${esc(wtId || '-')}</strong></div>
+                ${branch ? `<span class="badge badge-branch">${esc(branch)}</span>` : ''}
+              </td>
+              <td class="mono-cell"><span class="truncate" style="max-width:210px;" title="${esc(repo)}">${esc(repo)}</span></td>
+              <td class="mono-cell"><span class="truncate" style="max-width:250px;" title="${esc(wtPath)}">${esc(wtPath)}</span></td>
+              <td class="mono-cell">${esc(taskRef)}</td>
+              <td>
+                <span class="badge badge-${esc(rawStatus)}">${esc(rawStatus)}</span>${dirtyBadge}
+                ${statHint ? `<div class="field-hint" style="font-family:var(--mono);">${esc(statHint)}</div>` : ''}
+              </td>
+              <td style="white-space:nowrap;">
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <button type="button" class="btn-sm" data-diff-worktree="${esc(wtId)}">${diffState ? 'Hide Diff' : 'Diff'}</button>
+                  <button type="button" class="btn-success btn-sm" data-merge-worktree="${esc(wtId)}" ${isMergedOrGone ? 'disabled' : ''}>Merge</button>
+                  <button type="button" class="btn-danger btn-sm" data-delete-worktree="${esc(wtId)}">Delete</button>
+                </div>
+              </td>
+            </tr>
+          `);
+
+          if (diffState) {
+            rows.push(`
+              <tr class="detail-row">
+                <td colspan="6">
+                  <div class="detail-block-title">
+                    <span>Unified Git Diff — ${esc(wtId)} ${branch ? '(' + esc(branch) + ')' : ''}</span>
+                    <button type="button" class="btn-sm" data-reload-diff-worktree="${esc(wtId)}">Reload Diff</button>
+                  </div>
+                  ${diffState.stat ? `<div style="font-family:var(--mono); font-size:11.5px; color:var(--text-muted); margin-bottom:6px;">${esc(diffState.stat)}</div>` : ''}
+                  ${diffState.loading
+                    ? '<div class="field-hint">Loading git diff...</div>'
+                    : (diffState.diff && diffState.diff.trim()
+                      ? renderDiffHtml(diffState.diff)
+                      : '<div class="field-hint" style="font-family:var(--mono);">(Clean worktree — no unified diff lines)</div>')}
+                </td>
+              </tr>
+            `);
+          }
+        }
+        tbody.innerHTML = rows.join('');
+      }
+
+      async function fetchWorktreeDiff(wtId) {
+        expandedWorktreeDiffs.set(wtId, { loading: true, diff: '', stat: '' });
+        renderWorktrees(lastWorktreesList);
+        const r = await api('GET', '/worktrees/' + encodeURIComponent(wtId) + '/diff');
+        if (r.ok) {
+          const d = r.json && (r.json.data !== undefined ? r.json.data : r.json);
+          const diffText = typeof d === 'string'
+            ? d
+            : String((d && (d.diff ?? d.patch ?? d.unifiedDiff ?? d.diffPreview ?? d.stdout)) || '');
+          const statText = (d && typeof d === 'object')
+            ? String(d.stat || d.diffStat || d.summary || '')
+            : '';
+          expandedWorktreeDiffs.set(wtId, { loading: false, diff: diffText, stat: statText });
+        } else {
+          const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+          expandedWorktreeDiffs.set(wtId, { loading: false, diff: '', stat: 'Diff error: ' + errMsg });
+          showToast('Diff failed: ' + errMsg, 'err');
+        }
+        renderWorktrees(lastWorktreesList);
       }
 
       function auditToolClass(tool) {
@@ -1680,11 +2612,13 @@
       }
 
       async function refreshAll({ forceConfig = false } = {}) {
-        const [stRes, cfgRes, mcpRes, projRes, auditRes, wkRes, tkRes] = await Promise.all([
+        const [stRes, cfgRes, mcpRes, projRes, wtRes, modelsRes, auditRes, wkRes, tkRes] = await Promise.all([
           api('GET', '/status'),
           api('GET', '/config'),
           api('GET', '/remote-mcp/status'),
           api('GET', '/projects'),
+          api('GET', '/worktrees'),
+          api('GET', '/v1/models'),
           api('GET', '/remote-mcp/audit?limit=50'),
           api('GET', '/workers'),
           api('GET', '/tasks?limit=30'),
@@ -1698,6 +2632,8 @@
         }
         if (mcpRes.ok) renderRemoteMcp(mcpRes.json.data);
         if (projRes.ok) renderProjects(projRes.json.data);
+        if (wtRes.ok) renderWorktrees(extractWorktreesList(wtRes.json));
+        if (modelsRes.ok) renderGatewayModels(modelsRes.json);
         if (auditRes.ok) renderAuditLog(auditRes.json.data.entries);
         if (wkRes.ok) renderWorkers(wkRes.json.data.workers);
         if (tkRes.ok) renderTasks(tkRes.json.data.tasks);
@@ -1740,6 +2676,35 @@
         $('tokenInput').value = '';
         showToast('Token cleared');
         refreshAll();
+      });
+
+      // Workspace MCP Owner Token Show / Copy
+      $('toggleMcpTokenMaskBtn').addEventListener('click', () => {
+        showWorkspaceMcpToken = !showWorkspaceMcpToken;
+        renderWorkspaceMcpTokenDisplay();
+      });
+
+      $('copyMcpTokenBtn').addEventListener('click', () => {
+        if (!rawWorkspaceMcpToken) return;
+        copyText(rawWorkspaceMcpToken, 'Copied Workspace MCP Token');
+      });
+
+      // Local /v1 IDE Gateway refresh & chip copy
+      $('refreshGatewayModelsBtn').addEventListener('click', async () => {
+        const r = await api('GET', '/v1/models');
+        if (r.ok) {
+          renderGatewayModels(r.json);
+          showToast('Refreshed /v1/models', 'ok');
+        } else {
+          showToast('GET /v1/models unavailable (' + r.status + ')', 'err');
+        }
+      });
+
+      $('gatewayModelsList').addEventListener('click', (e) => {
+        const chip = e.target.closest('[data-copy-model]');
+        if (!chip) return;
+        const modelId = chip.getAttribute('data-copy-model');
+        copyText(modelId, 'Copied model ID: ' + modelId);
       });
 
       // Mark config dirty when user types
@@ -1874,7 +2839,7 @@
           const name = rmBtn.getAttribute('data-remove-project');
           rmBtn.disabled = true;
           try {
-            const r = await api('DELETE', '/projects/' + encodeURIComponent(name));
+            const r = await api('DELETE', '/projects/' + encodeURIComponent(name), {});
             if (r.ok) {
               showToast('Removed project: ' + name, 'ok');
               await refreshAll();
@@ -1884,6 +2849,98 @@
             }
           } finally {
             rmBtn.disabled = false;
+          }
+        }
+      });
+
+      // Git Worktrees Lifecycle Manager: Refresh / Diff / Merge / Delete
+      $('refreshWorktreesBtn').addEventListener('click', async () => {
+        const r = await api('GET', '/worktrees');
+        if (r.ok) {
+          renderWorktrees(extractWorktreesList(r.json));
+          showToast('Worktrees refreshed', 'ok');
+        } else {
+          const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+          showToast('Worktrees error: ' + errMsg, 'err');
+        }
+      });
+
+      $('worktreesTbody').addEventListener('click', async (e) => {
+        const diffBtn = e.target.closest('[data-diff-worktree]');
+        if (diffBtn) {
+          const wtId = diffBtn.getAttribute('data-diff-worktree');
+          if (!wtId) return;
+          if (expandedWorktreeDiffs.has(wtId)) {
+            expandedWorktreeDiffs.delete(wtId);
+            renderWorktrees(lastWorktreesList);
+          } else {
+            await fetchWorktreeDiff(wtId);
+          }
+          return;
+        }
+
+        const reloadDiffBtn = e.target.closest('[data-reload-diff-worktree]');
+        if (reloadDiffBtn) {
+          const wtId = reloadDiffBtn.getAttribute('data-reload-diff-worktree');
+          if (wtId) await fetchWorktreeDiff(wtId);
+          return;
+        }
+
+        const mergeBtn = e.target.closest('[data-merge-worktree]');
+        if (mergeBtn) {
+          const wtId = mergeBtn.getAttribute('data-merge-worktree');
+          if (!wtId) return;
+          mergeBtn.disabled = true;
+          $('worktreeMsg').textContent = 'Merging ' + wtId + '...';
+          $('worktreeMsg').className = 'inline-msg';
+          try {
+            const r = await api('POST', '/worktrees/' + encodeURIComponent(wtId) + '/merge', {});
+            if (r.ok) {
+              $('worktreeMsg').textContent = 'Merged ' + wtId;
+              $('worktreeMsg').className = 'inline-msg ok';
+              showToast('Merged worktree: ' + wtId, 'ok');
+              await refreshAll();
+            } else {
+              const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+              $('worktreeMsg').textContent = errMsg;
+              $('worktreeMsg').className = 'inline-msg err';
+              showToast('Merge failed: ' + errMsg, 'err');
+            }
+          } finally {
+            mergeBtn.disabled = false;
+          }
+          return;
+        }
+
+        const delBtn = e.target.closest('[data-delete-worktree]');
+        if (delBtn) {
+          const wtId = delBtn.getAttribute('data-delete-worktree');
+          if (!wtId) return;
+          delBtn.disabled = true;
+          $('worktreeMsg').textContent = 'Removing ' + wtId + '...';
+          $('worktreeMsg').className = 'inline-msg';
+          try {
+            let r = await api('DELETE', '/worktrees/' + encodeURIComponent(wtId), {});
+            if (!r.ok && (r.status === 409 || r.status === 400)) {
+              const errMsg = (r.json && r.json.error && r.json.error.message) || 'Uncommitted changes detected';
+              if (window.confirm(`${errMsg}\n\nForce delete worktree ${wtId} anyway?`)) {
+                r = await api('DELETE', '/worktrees/' + encodeURIComponent(wtId) + '?force=1', { force: true });
+              }
+            }
+            if (r.ok) {
+              expandedWorktreeDiffs.delete(wtId);
+              $('worktreeMsg').textContent = 'Deleted ' + wtId;
+              $('worktreeMsg').className = 'inline-msg ok';
+              showToast('Removed worktree: ' + wtId, 'ok');
+              await refreshAll();
+            } else {
+              const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+              $('worktreeMsg').textContent = errMsg;
+              $('worktreeMsg').className = 'inline-msg err';
+              showToast('Delete worktree failed: ' + errMsg, 'err');
+            }
+          } finally {
+            delBtn.disabled = false;
           }
         }
       });
@@ -2021,64 +3078,117 @@
         }
       });
 
-      // Copy buttons
+      // Delegated Copy buttons (copy-target & artifact copy)
       document.addEventListener('click', async (e) => {
+        const artBtn = e.target.closest('[data-copy-artifact]');
+        if (artBtn) {
+          const key = artBtn.getAttribute('data-copy-artifact');
+          const content = lastArtifactMap.get(key);
+          if (content) await copyText(content, 'Copied artifact content');
+          return;
+        }
+
         const btn = e.target.closest('[data-copy-target]');
         if (!btn) return;
         const target = $(btn.getAttribute('data-copy-target'));
         const text = target ? target.textContent.trim() : '';
         if (!text || text === '-') return;
-        try {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            await navigator.clipboard.writeText(text);
-          } else {
-            const ta = document.createElement('textarea');
-            ta.value = text;
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
-          }
-          showToast('Copied to clipboard', 'ok');
-        } catch (_) {
-          showToast('Copy failed', 'err');
-        }
+        await copyText(text, 'Copied to clipboard');
       });
 
-      // Probe buttons
-      async function runProbe(provider) {
+      // Probe buttons (all 6 providers + Probe Models)
+      function harvestProbedModels(data) {
+        if (!data || typeof data !== 'object') return;
+        const candidates = [];
+        const collect = (arr) => {
+          if (!Array.isArray(arr)) return;
+          for (const item of arr) {
+            const label = typeof item === 'string' ? item : (item && (item.label || item.name || item.id));
+            if (label && typeof label === 'string') candidates.push(label.trim());
+          }
+        };
+        collect(data.models);
+        collect(data.availableModels);
+        if (data.modelMenu && typeof data.modelMenu === 'object') {
+          collect(data.modelMenu.options);
+          collect(data.modelMenu.items);
+          collect(data.modelMenu.models);
+        }
+        if (!candidates.length) return;
+        const dl = $('taskModelPresets');
+        if (!dl) return;
+        const existing = new Set(Array.from(dl.querySelectorAll('option')).map((o) => o.value));
+        for (const c of candidates) {
+          if (c && !existing.has(c)) {
+            existing.add(c);
+            const opt = document.createElement('option');
+            opt.value = c;
+            dl.appendChild(opt);
+          }
+        }
+      }
+
+      async function runProbe(provider, { probeModels = false } = {}) {
         const msg = $('probeMsg');
         const out = $('probeOutput');
         const hideBtn = $('clearProbeBtn');
-        $('probeGeminiBtn').disabled = true;
-        $('probeChatgptBtn').disabled = true;
-        msg.textContent = 'Probing ' + provider + '...';
+        const probeBtns = ['probeSelectedBtn', 'probeModelsBtn', 'probeGeminiBtn', 'probeChatgptBtn'];
+        probeBtns.forEach((id) => { if ($(id)) $(id).disabled = true; });
+        msg.textContent = (probeModels ? 'Probing models on ' : 'Probing ') + provider + '...';
         msg.className = 'inline-msg';
         try {
-          const r = await api('POST', '/probe', { provider });
+          const payload = probeModels
+            ? { provider, probeModels: true, probeModelMenu: true }
+            : { provider };
+          const r = await api('POST', '/probe', payload);
           out.style.display = 'block';
           hideBtn.style.display = 'inline-flex';
           out.textContent = JSON.stringify(r.json, null, 2);
           if (r.ok) {
-            msg.textContent = 'Probe ' + provider + ' OK';
-            msg.className = 'inline-msg ok';
+            const d = r.json && r.json.data;
+            harvestProbedModels(d);
+            const healthStatus = d && d.health && d.health.status ? ` (health: ${d.health.status})` : '';
+            msg.textContent = (probeModels ? 'Model probe ' : 'Probe ') + provider + ' OK' + healthStatus;
+            msg.className = 'inline-msg ' + (d && d.health && d.health.status && d.health.status !== 'ok' ? 'err' : 'ok');
           } else {
             const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
             msg.textContent = 'Probe failed: ' + errMsg;
             msg.className = 'inline-msg err';
           }
         } finally {
-          $('probeGeminiBtn').disabled = false;
-          $('probeChatgptBtn').disabled = false;
+          probeBtns.forEach((id) => { if ($(id)) $(id).disabled = false; });
         }
       }
 
-      $('probeGeminiBtn').addEventListener('click', () => runProbe('gemini'));
-      $('probeChatgptBtn').addEventListener('click', () => runProbe('chatgpt'));
+      $('probeSelectedBtn').addEventListener('click', () => runProbe($('probeProvider').value));
+      $('probeModelsBtn').addEventListener('click', () => runProbe($('probeProvider').value, { probeModels: true }));
+      $('probeGeminiBtn').addEventListener('click', () => {
+        $('probeProvider').value = 'gemini';
+        runProbe('gemini');
+      });
+      $('probeChatgptBtn').addEventListener('click', () => {
+        $('probeProvider').value = 'chatgpt';
+        runProbe('chatgpt');
+      });
       $('clearProbeBtn').addEventListener('click', () => {
         $('probeOutput').style.display = 'none';
         $('clearProbeBtn').style.display = 'none';
         $('probeMsg').textContent = '';
+      });
+
+      // Keep Probe provider & Task provider synced conveniently when taskProvider changes
+      $('taskProvider').addEventListener('change', () => {
+        $('probeProvider').value = $('taskProvider').value;
+      });
+
+      $('taskCreateWorktree').addEventListener('change', () => {
+        const autoCreate = $('taskCreateWorktree').checked;
+        $('taskWorktree').disabled = autoCreate;
+        if (autoCreate) {
+          $('taskWorktree').placeholder = '(managed worktree will be created automatically)';
+        } else {
+          $('taskWorktree').placeholder = 'e.g. /repo-worktrees/feat-x';
+        }
       });
 
       // Quick async task submit
@@ -2100,10 +3210,40 @@
             provider: $('taskProvider').value,
             prompt,
           };
-          const wt = $('taskWorktree').value.trim();
-          if (wt) payload.worktree = wt;
+
+          const rawFallbacks = $('taskFallbackProviders').value.trim();
+          if (rawFallbacks) {
+            const fb = rawFallbacks
+              .split(/[\s,]+/)
+              .map((s) => s.trim().toLowerCase())
+              .filter(Boolean);
+            if (fb.length) payload.fallbackProviders = fb;
+          }
+
+          const modelVal = $('taskModel').value.trim();
+          if (modelVal) payload.model = modelVal;
+
+          const thinkVal = $('taskThinkingLevel').value.trim();
+          if (thinkVal) payload.thinkingLevel = thinkVal;
+
+          const modeVal = $('taskMode').value.trim();
+          if (modeVal && modeVal !== 'default') {
+            payload.mode = modeVal;
+          }
+
           const pref = $('taskPrefix').value.trim();
           if (pref) payload.promptPrefix = pref;
+
+          const createWt = $('taskCreateWorktree').checked;
+          const repoVal = $('taskRepo').value.trim();
+          const wt = $('taskWorktree').value.trim();
+          if (createWt) {
+            payload.createWorktree = true;
+            if (repoVal) payload.repo = repoVal;
+          } else {
+            if (wt) payload.worktree = wt;
+            if (repoVal) payload.repo = repoVal;
+          }
 
           const r = await api('POST', '/tasks', payload);
           if (!r.ok) {
@@ -2113,7 +3253,9 @@
             showToast('Submit failed: ' + errMsg, 'err');
           } else {
             const d = r.json.data;
-            msg.textContent = 'Submitted ' + d.taskId + ' (worker ' + d.workerId + ')';
+            expandedTasks.add(d.taskId);
+            const wtInfo = d.worktree ? ` · worktree ${d.branch || d.worktree}` : '';
+            msg.textContent = 'Submitted ' + d.taskId + ' (worker ' + d.workerId + ')' + wtInfo;
             msg.className = 'inline-msg ok';
             $('taskPrompt').value = '';
             showToast('Task queued: ' + d.taskId, 'ok');
@@ -2144,8 +3286,16 @@
         const row = e.target.closest('[data-toggle-task]');
         if (row) {
           const taskId = row.getAttribute('data-toggle-task');
-          if (expandedTasks.has(taskId)) expandedTasks.delete(taskId);
-          else expandedTasks.add(taskId);
+          const taskObj = lastTasksList.find((t) => t.taskId === taskId);
+          const isAutoExpandedRunning = taskObj && taskObj.status === 'running' && taskObj.progress && !collapsedRunningTasks.has(taskId);
+          if (expandedTasks.has(taskId) || isAutoExpandedRunning) {
+            expandedTasks.delete(taskId);
+            if (taskObj && taskObj.status === 'running') collapsedRunningTasks.add(taskId);
+          } else {
+            expandedTasks.add(taskId);
+            collapsedRunningTasks.delete(taskId);
+          }
+          renderTasks(lastTasksList);
           const tkRes = await api('GET', '/tasks?limit=30');
           if (tkRes.ok) renderTasks(tkRes.json.data.tasks);
         }
@@ -2153,6 +3303,7 @@
 
       // Initial boot
       $('tokenInput').value = getToken();
+      updateGatewayBaseUrls(window.location.port || '8765', false);
       refreshAll({ forceConfig: true });
       setupAutoRefresh();
     })();

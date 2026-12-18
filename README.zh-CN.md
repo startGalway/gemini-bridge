@@ -1,13 +1,14 @@
-# Gemini Bridge — 把 Gemini / ChatGPT 网页端挂载为本地 Agent 的异步 Subagent / Worker
+# Gemini Bridge (v0.5.1) — 把 Gemini / ChatGPT / Claude / DeepSeek / Kimi / Grok 网页端挂载为异步 Subagent 与本地 `/v1` AI 网关
 
 <p align="left">
-  <img src="https://img.shields.io/badge/version-v0.5.0-2ea44f?style=for-the-badge" alt="Version" />
-  <img src="https://img.shields.io/badge/Node.js-%3E%3D18-339933?style=for-the-badge&logo=node.js&logoColor=white" alt="Node.js" />
+  <img src="https://img.shields.io/badge/version-v0.5.1-2ea44f?style=for-the-badge" alt="Version v0.5.1" />
+  <img src="https://img.shields.io/badge/Node.js-%3E%3D18-339933?style=for-the-badge&logo=node.js&logoColor=white" alt="Node.js >= 18" />
   <img src="https://img.shields.io/badge/Dependencies-Zero-00bcd4?style=for-the-badge" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/MCP-Stdio%20%2B%20Streamable%20HTTP-7c3aed?style=for-the-badge" alt="MCP Server" />
+  <img src="https://img.shields.io/badge/Gateway-OpenAI%20%26%20Anthropic%20%2Fv1-f59e0b?style=for-the-badge" alt="OpenAI & Anthropic /v1 Gateway" />
   <img src="https://img.shields.io/badge/Auth-OAuth%202.0%20PKCE%20%7C%20Bearer-10b981?style=for-the-badge" alt="OAuth 2.0 PKCE" />
   <img src="https://img.shields.io/badge/Web%20UI-Local%20Console-0ea5e9?style=for-the-badge" alt="Local Web Console" />
-  <img src="https://img.shields.io/badge/Providers-Gemini%20%7C%20ChatGPT-4285F4?style=for-the-badge&logo=google&logoColor=white" alt="Providers" />
+  <img src="https://img.shields.io/badge/Providers-Gemini%20%7C%20ChatGPT%20%7C%20Claude%20%7C%20DeepSeek%20%7C%20Kimi%20%7C%20Grok-4285F4?style=for-the-badge&logo=google&logoColor=white" alt="Providers: Gemini | ChatGPT | Claude | DeepSeek | Kimi | Grok" />
   <img src="https://img.shields.io/badge/Multimodal-Image%20%C2%B7%20PDF%20%C2%B7%20Audio%20%C2%B7%20Video-ff6f00?style=for-the-badge" alt="Multimodal" />
   <img src="https://img.shields.io/badge/Extension-Manifest%20V3-fbbc04?style=for-the-badge&logo=googlechrome&logoColor=black" alt="Manifest V3" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="License MIT" />
@@ -15,70 +16,84 @@
 
 [English](README.md) | **简体中文**
 
-**Gemini Bridge** 是一个零外部 npm 依赖、**100% 自闭环**的本地桥接与编排层：它把你浏览器中真实登录的 **Gemini** 与 **ChatGPT** 网页端封装为标准的 **Local Stdio MCP Server**、**HTTP/CLI 接口**与**本地 Web 管理控制台**，并内置**原生 Streamable HTTP Workspace MCP Server（支持 OAuth 2.0）**、**托管 Cloudflare 隧道**与**多模态本地文件上传**（图片、PDF、音视频、代码包等），让本地调度 Agent（Codex CLI、Claude Code、Antigravity、Cursor 等）可以将研究、审查、多模态分析或自主编码任务异步派发给网页端执行。
+**Gemini Bridge（`v0.5.1`）** 是一个零外部 npm 依赖、**100% 自闭环**的本地桥接与编排层：它把你浏览器中真实登录的 **Gemini**、**ChatGPT**、**Claude**、**DeepSeek**、**Kimi** 与 **Grok** 网页会话封装为标准的 **Local Stdio MCP Server**、**OpenAI / Anthropic 兼容 `/v1` 本地网关**、**HTTP/CLI 接口**与**本地 Web 管理控制台**，并内置**原生 Streamable HTTP Workspace MCP Server（支持 OAuth 2.0 PKCE）**、**中继原生 Git Worktree 生命周期管理器**、**托管 Cloudflare 隧道**与**多模态本地文件上传**（图片、PDF、音视频、代码包等），全程**不提取任何 Cookie、不调用非公开网页私有 API**。
 
-### v0.5.0 核心新特性
+### v0.5.1 核心新特性
 
-1. **内置零依赖 OAuth 2.0 授权服务（`remote-mcp/oauth.mjs`）**：
-   - 完整实现 **RFC 9728**（`/.well-known/oauth-protected-resource`）、**RFC 8414**（`/.well-known/oauth-authorization-server`）、**RFC 7591** 动态客户端注册（`POST /oauth/register`）、暗色交互式授权确认页（`/oauth/authorize`）以及 **PKCE S256** 与 Refresh Token 签发（`POST /oauth/token`）。
-   - 开箱即用，同时兼容要求 **OAuth 2.0**、**Bearer Token**（`POST /mcp`）或**密钥路径 URL**（`POST /s/<token>/mcp`）的各类网页端 MCP 连接器。
-2. **实时 MCP 工具审计日志与 Diff 预览（`http://127.0.0.1:8765/`）**：
-   - 每一次 Workspace MCP 工具调用（放行、拦截或失败）都会写入 `.gemini-bridge/mcp-audit.jsonl`，并在本地 Web 控制台实时展示（`GET /remote-mcp/audit`、`POST /remote-mcp/audit/clear`）。
-   - 点击任意日志行即可展开完整参数、退出码、错误信息，以及针对 `edit_file` / `write_file` 的**彩色 Diff 变更预览**。
-3. **一键只读 / 完全读写安全模式切换（`remoteMcpReadOnly` / `GB_REMOTE_READONLY=1`）**：
-   - 在本地 Web 控制台一键热切换写文件与命令执行保护，无需重启服务。
-   - 开启 **Read-Only** 后，`write_file`、`edit_file`、`run_command` 会被立即拦截并返回 `READ_ONLY_MODE`（同步记入审计日志），而 `read_file`、`list_dir`、`search_files`、`list_projects` 仍可正常用于安全只读审查。
-4. **多项目工作区清单（`GET/POST /projects` + 第 7 个工具 `list_projects`）**：
-   - 在 Web 控制台直接登记、查看（自动展示实时 **Git 分支徽章**）、一键激活（`POST /projects/:name/activate`）或移除（`DELETE /projects/:name`）多个本地代码仓库。
-   - 新增第 7 个 Workspace MCP 工具 `list_projects`，并在其余 6 个编码工具上支持可选 `project` 参数按名切换项目；同时**运行中任务的 `git worktree` 沙箱锁定始终拥有最高优先级**。
-5. **托管 Cloudflare 隧道（零账号 Quick Tunnel + 进阶固定域名 Named Tunnel）**：
-   - 支持在 Web 控制台一键启停免账号的 **Quick Tunnel**（`trycloudflare.com`，自动检测系统 `cloudflared` 或自动下载至 `.gemini-bridge/bin/`），也支持配置 `GB_TUNNEL_TOKEN` 与 `GB_TUNNEL_PUBLIC_URL` 启用永久固定域名 **Pro Named Tunnel**。
+1. **免克隆 `npx gemini-bridge` 统一 CLI、宿主斜杠命令插件、开机常驻服务与专用浏览器启动器**：
+   - 新增零依赖统一 CLI（`npx gemini-bridge` / `scripts/cli.mjs`）：涵盖 `setup`、`plugin install|uninstall|status`（一键生成 Antigravity `~/.agents/skills/gb-*` 技能与 Claude Code `/gb*` 斜杠命令 + `haiku` 轻量转发 Subagent `~/.claude/agents/gb-worker.md`，避免巨量网页输出撑爆主上下文）、`daemon install|uninstall|status`（Linux `systemd --user` / macOS `launchd` / Windows 开机自启）、`launch-browser`（自动拉起挂载 `--load-extension` 的独立浏览器配置目录，**绝不传 `--remote-debugging-port`**，彻底避免 Google 登录拦截）与 `pack-extension`（纯 Node 内置 `zlib` 跨平台扩展打包器）。
+   - **`mcp/server.mjs` 懒启动中继（Lazy Relay Autostart）**：当本地中继未运行时（`127.0.0.1` `ECONNREFUSED`），Stdio MCP Server 会自动在后台拉起 `relay/server.mjs` 并无感重试完成调用。
+2. **端口自动发现（`extension/relay-defaults.json`）与 6 大平台多浏览器会话池 + 自动故障转移**：
+   - 原生支持 **6 大网页模型平台**：**Gemini**（`gemini.google.com`）、**ChatGPT**（`chatgpt.com`）、**Claude**（`claude.ai`）、**DeepSeek**（`chat.deepseek.com`）、**Kimi**（`kimi.com` / `kimi.moonshot.cn`）与 **Grok**（`grok.com`）。
+   - 若默认 `8765` 端口被占用，`setup.mjs` 会自动挑选空闲端口并写入 `extension/relay-defaults.json`，浏览器扩展自动发现并重连，无需手动改弹窗。
+   - 多会话连接池（`Map<sessionId, ExtSession>`）允许多个浏览器 Profile 同时在线（互不踢线），并支持 **`fallbackProviders` 跨平台 / 跨账号自动容灾切换**（遇到 `RATE_LIMITED`、`MODEL_CAP_REACHED`、`AUTH_REQUIRED`、`CAPTCHA_REQUIRED` 或 `NO_PROVIDER_TAB` 自动切换并记录 `failoverHistory`）。
+3. **事件驱动单次回调等待（`wait: true` 默认值 + 第 6 个工具 `gemini_worker_wait`）与实时流式进度**：
+   - `gemini_worker_submit` 与 `gemini_worker_followup` 默认开启 **`wait: true`**，基于中继零轮询事件回调（`GET /tasks/:id/wait`）单次调用直出最终结果；批量并发入队时可传 `wait: false` 并配合 `gemini_worker_wait` 唤醒——**彻底告别 `sleep` 与手动轮询循环**。
+   - 浏览器端实时采集 `task.progress`（`phase` 阶段、`thoughtSummary` 思考摘要、`textLen`、`partialText` 增量文本），同步推送至 `GET /tasks/:id/stream`（SSE）、`agent/ask.mjs --stream`、Web 控制台以及 MCP `notifications/progress`。
+4. **纯净非编码 Prompt 契约、高保真 HTML→Markdown / Artifact 提取与模型 / 思考等级 / 模式切换**：
+   - 纯调研、问答与多模态任务不再注入 `[Worker Execution Contract]` 与本地路径；仅在绑定 `worktree` / `createWorktree` 或显式设置 `requireResultFile: true` 时启用编码契约。
+   - 高保真 DOM 转 Markdown 引擎完整保留 ```` ```lang ```` 代码块围栏与前导缩进、标题、列表、表格及 `[标题](链接)` 引用，并结构化返回 `citations`（联网引用）、Canvas `artifacts`（代码/文档产物）与 `images`（生成图片）。
+   - 支持按任务切换网页 **Model**（如 `Neon`、`Carbon`、`Hydrogen`、`pro`、`thinking`、`GPT-4o`）、**Thinking Level**（`low` / `medium` / `high` / `auto`）与 **Mode**（`deep_research` / `canvas` / `web_search`），内置 **Deep Research 研究计划卡自动确认**（自动点击 `"Start research"` / `"开始研究"`）、交互式澄清卡识别（`interactiveCard` / `NEEDS_INPUT`）以及 `/probe` `health` 健康度评分。
+5. **中继原生 Git Worktree 生命周期管理 & 内置 OpenAI / Anthropic `/v1` 本地 IDE 网关**：
+   - 提供 `GET /worktrees`、`GET /worktrees/:id/diff`、`POST /worktrees/:id/merge` 与 `DELETE /worktrees/:id`（及 Web 控制台可视化彩色 Diff / 一键 Merge / 清理面板）。
+   - 内置本地 `/v1` 网关同时暴露 **OpenAI 兼容接口**（`GET /v1/models`、`POST /v1/chat/completions` JSON + SSE 流式）与 **Anthropic 兼容接口**（`POST /v1/messages` JSON + SSE 流式 `thinking` 块、`POST /v1/messages/count_tokens`），支持多轮对话自动复用同一浏览器标签页：
+     - **多步自主改代码 / 跑测试**：使用 **Stdio Worker MCP + 内置 Workspace MCP（`createWorktree: true`）**；
+     - **IDE `/model` 下拉框对话 / 深度推理 / 代码审查**：直接接入 **本地 `/v1` IDE 网关**（Cursor、Cline、Continue、Claude Code）。
+6. **零信任本地环回防劫持与公网隧道 OAuth Owner Token 安全加固**：
+   - 本地中继（`127.0.0.1`）强制校验 HTTP `Origin`、`Sec-Fetch-Site`、变更请求 `Content-Type: application/json`（拒绝跨站表单与 `text/plain` CSRF，返回 `403 FORBIDDEN_ORIGIN` / `415 INVALID_CONTENT_TYPE`）以及 `/ws` WebSocket 升级 `Origin`，即使未设置 `GB_TOKEN` 也能彻底阻断恶意网页跨站调用。
+   - 当通过公网隧道/反向代理访问 `/oauth/authorize` 授权页时，强制要求输入并常量时间比对 **Workspace Owner Token**（否则拒绝签发授权码并返回 `403 OWNER_TOKEN_REQUIRED`），且未鉴权的公网代理 `GET /health` 自动擦除宿主机路径。
 
-配合浏览器扩展内置的**权限卡自动放行（`autoAllow`）**、**独立 Git Worktree 隔离**、**持久化 `workerId ↔ chatUrl` 会话追踪**与**双重完成判停（`result.json` + `<<TASK_DONE>>`）**，网页端模型即可独立完成改代码、跑测试并回传结构化结果，本地调度 Agent 只需审查 `git diff`、实时审计日志与 `resultJson`。
+<details>
+<summary><strong>v0.5.0 核心特性回顾（完整保留）</strong></summary>
 
-> **风控与合规提示**：网页端自动化属于非官方用法，请仅用于**个人低频辅助**，并**避免使用主力 Google / OpenAI 账号**。本项目在中继与扩展两层均内置了**严格单并发串行锁**、**默认 15～30 秒随机冷却间隔**（`GB_MIN_INTERVAL_MS=15000` + `GB_JITTER_MS=15000`）以及**默认每日 100 次调用上限**（`GB_DAILY_LIMIT=100`）。
+1. **内置零依赖 OAuth 2.0 授权服务（`remote-mcp/oauth.mjs`）**：完整实现 RFC 9728、RFC 8414、RFC 7591 动态客户端注册（`POST /oauth/register`）、暗色授权确认页（`/oauth/authorize`）及 PKCE S256 + Refresh Token（`POST /oauth/token`），同时兼容 Bearer Token 与密钥路径 `/s/<token>/mcp`。
+2. **实时 MCP 工具审计日志与彩色 Diff 预览（`http://127.0.0.1:8765/`）**：所有工具调用实时记入 `.gemini-bridge/mcp-audit.jsonl`，支持展开查看 `edit_file` / `write_file` 统一 Diff。
+3. **一键只读 / 完全读写安全模式切换（`remoteMcpReadOnly` / `GB_REMOTE_READONLY=1`）**：无需重启即可热拦截 `write_file`、`edit_file`、`run_command`（返回 `READ_ONLY_MODE`）。
+4. **多项目工作区清单（`GET/POST /projects` + 第 7 个工具 `list_projects`）**：管理多个仓库并展示实时 Git 分支徽章，运行中任务的 `git worktree` 沙箱锁定始终保持最高优先级。
+5. **托管 Cloudflare 隧道（免账号 Quick Tunnel + 永久域名 Pro Named Tunnel）**：支持自动下载 `cloudflared` 一键生成 `trycloudflare.com` 公网地址，或绑定 `GB_TUNNEL_TOKEN` + `GB_TUNNEL_PUBLIC_URL`。
+
+</details>
+
+> **风控与合规提示**：网页端自动化属于非官方用法，请仅用于**个人低频辅助**，并**避免使用主力账号**。中继与扩展均内置**单会话严格单并发串行锁**、**默认 15～30 秒随机冷却间隔**（`GB_MIN_INTERVAL_MS=15000` + `GB_JITTER_MS=15000`）以及**默认每日 100 次调用上限**（`GB_DAILY_LIMIT=100`）。
 
 ---
 
 ## 1. 整体架构
 
 ```text
-本地调度 Agent (Codex / Claude Code / Antigravity / Cursor)
-  │  stdio MCP Tools:
-  │    gemini_worker_submit / status / followup / list / cancel
-  ▼
-Local Stdio MCP Server (mcp/server.mjs，零依赖 Node ESM)
-  │  HTTP 127.0.0.1:8765 (/tasks, /workers, /ask, /probe, /status, /config, /projects/*, /remote-mcp/*)
-  ▼
-本地中继 + 本地 Web 管理控制台 (relay/server.mjs + relay/task-store.mjs + relay/ui.html)
-  ├── 本地 Web 管理界面：http://127.0.0.1:8765/（零外部依赖）
-  │     ├── 实时状态、今日配额、热更新配置、一键 Read-Only / Full-Access 安全切换
-  │     ├── 多项目工作区清单（实时 Git 分支徽章 + 一键 Activate）
-  │     ├── 实时 Workspace MCP 工具审计日志与彩色 Diff 预览器
-  │     └── 托管 Cloudflare 隧道（一键 Quick Tunnel / 永久域名 Pro Named Tunnel）
-  ├── 持久化状态与热更新配置 (.gemini-bridge/state.json)
-  ├── 严格单并发调度泵 (concurrency=1 + 15~30s 随机冷却 + 每日配额)
-  ├── 自动拼装 Worker 契约 (可选自定义 promptPrefix 如 @workspace + resultFile + <<TASK_DONE>>)
-  ├── 多模态本地附件校验与按需 base64 透传
-  └── 一键启停内置 Workspace MCP 服务 (remote-mcp/server.mjs)
-  │  WebSocket (ws://127.0.0.1:8765/ws)
-  ▼
-浏览器扩展 (extension/background.js + extension/content.js, MV3)
-  ├── 复用现有 Gemini / ChatGPT 标签页，按 chatUrl 精准切回原对话继续返工
-  ├── 通过 <input type="file"> DataTransfer 上传附件（含 paste/drop 兜底，无系统弹窗）
-  ├── 常驻 autoAllow watcher：遇到 MCP 权限询问卡随机等待 1–2s 自动放行（“始终允许 / Always allow”，
-  │   或双按钮权限卡如“拒绝 / 允许”中的通用“允许 / Allow”；仅限单次的“允许一次”不会被自动点）
-  └── 双重完成判停：未见 <<TASK_DONE>> 时拉长工具间隙容忍窗口，防多轮 MCP 调用假完成
+本地调度 Agent / IDE (Antigravity / Claude Code / Codex / Cursor / Cline / Continue)
   │
-  ▼
-真实登录的 Gemini / ChatGPT 网页端
-  │  Custom MCP Connector（通过托管 Cloudflare Quick/Named 隧道、Tailscale Funnel 或 ngrok HTTPS）
-  ▼
+  ├── [自主编码 Subagent 模式] Stdio MCP (6 个工具，默认 wait:true + notifications/progress)
+  │     └── mcp/server.mjs（遇 ECONNREFUSED 自动后台拉起中继）
+  │
+  └── [IDE /model 对话与审查模式] OpenAI & Anthropic 兼容本地网关
+        └── /v1/models, /v1/chat/completions (SSE), /v1/messages (SSE + thinking 思考块)
+  │
+  ▼  HTTP 127.0.0.1:8765（零信任 Origin / Sec-Fetch-Site / JSON Content-Type 防护）
+本地中继 + Web 控制台 + Worktree 管理器 + /v1 网关 (relay/server.mjs + worktree.mjs + gateway.mjs)
+  ├── 本地 Web 管理控制台 http://127.0.0.1:8765/ (relay/ui.html，零外部依赖)
+  │     ├── 多浏览器会话池、6 大平台、模型/思考等级/模式选择与实时流式进度面板
+  │     ├── Git Worktrees 面板（彩色 Diff 预览、一键 Merge 合入与分支清理）
+  │     ├── 多项目工作区清单、一键 Read-Only 只读开关与实时 MCP 审计 Diff 面板
+  │     └── 托管 Cloudflare 隧道 & 本地 /v1 IDE 网关一键接入卡片
+  ├── 多会话连接池 (Map<sessionId, ExtSession>) + 跨平台自动故障转移 (fallbackProviders)
+  ├── 事件驱动零轮询等待 (/tasks/:id/wait) & 实时 SSE 进度流 (/tasks/:id/stream)
+  └── 自适应 Prompt 契约（问答/调研发送纯净 Prompt；绑定 Worktree 时注入编码执行契约）
+  │
+  ▼  WebSocket ws://127.0.0.1:8765/ws（通过 extension/relay-defaults.json 自动发现端口）
+浏览器扩展 (extension/background.js + extension/content.js, Manifest V3)
+  ├── 6 大网页平台适配器：Gemini · ChatGPT · Claude · DeepSeek · Kimi · Grok
+  ├── 模型 / 思考等级 / 功能模式（deep_research · canvas · web_search）自动切换
+  ├── 高保真 HTML→Markdown 提取（保留 ```lang 代码围栏与缩进、表格、citations、Canvas artifacts、images）
+  ├── 实时 task.progress 遥测（phase / thoughtSummary / partialText）+ /probe health 诊断
+  └── 常驻 autoAllow（自动放行 MCP 权限卡 + Deep Research“开始研究 / Start research”计划确认卡）
+  │
+  ▼  Custom MCP Connector（托管 Cloudflare Quick/Named 隧道、Tailscale Funnel 或 ngrok HTTPS）
 内置 Streamable HTTP Workspace MCP (remote-mcp/server.mjs + oauth.mjs + tools.mjs, 127.0.0.1:8766)
   ├── 7 个工具：list_dir / search_files / read_file / write_file / edit_file / run_command / list_projects
-  ├── 三重鉴权：OAuth 2.0 (RFC 9728/8414/7591 + PKCE S256)、Bearer Token (/mcp) 或密钥路径 (/s/<token>/mcp)
+  ├── 三重鉴权：OAuth 2.0 PKCE S256（公网隧道强制校验 Owner Token）、Bearer (/mcp) 或密钥路径 (/s/<token>/mcp)
   ├── 安全隔离：动态 Worktree 沙箱锁定（最高优先级）+ 多项目 project 选择器 + Read-Only 只读保护
-  └── 审计记录：实时记录所有工具调用与统一 Diff 预览至 .gemini-bridge/mcp-audit.jsonl
+  └── 审计与隐私：实时统一 Diff 审计 (.gemini-bridge/mcp-audit.jsonl) + 公网 /health 路径自动脱敏
 ```
 
 ---
@@ -87,125 +102,120 @@ Local Stdio MCP Server (mcp/server.mjs，零依赖 Node ESM)
 
 ```text
 gemini-bridge/
-├── extension/                # Chrome / Edge 通用 Manifest V3 扩展
-│   ├── manifest.json         # 支持 gemini.google.com / chatgpt.com / chat.openai.com
-│   ├── background.js         # 全局串行锁、限频/配额持久化、chatUrl 会话路由
-│   ├── content.js            # Gemini & ChatGPT 适配器、附件上传、autoAllow、双重判停
-│   └── popup.html / popup.js # 状态面板（中继连接、今日配额与冷却区间）
+├── package.json              # 零依赖 ESM 包定义 ("dependencies": {}) 与 `gemini-bridge` CLI 入口
+├── .github/workflows/ci.yml  # GitHub Actions 跨平台矩阵 CI（Ubuntu/macOS/Windows, Node 22, 零 npm install）
+├── extension/                # Chrome / Edge / Brave / Chromium Manifest V3 扩展 (v0.5.1)
+│   ├── manifest.json         # 支持 6 大平台：Gemini / ChatGPT / Claude / DeepSeek / Kimi / Grok
+│   ├── relay-defaults.json   # setup.mjs 自动写入的中继端口发现配置
+│   ├── background.js         # 持久化 sessionId、平台标签页追踪、进度转发与单会话串行配额锁
+│   ├── content.js            # 多平台适配器、高保真 Markdown/Artifact 提取、模式/模型切换与 autoAllow
+│   └── popup.html / popup.js # 状态面板（连接会话、今日配额与冷却区间）
 ├── relay/
-│   ├── server.mjs            # 本地中继（HTTP API + WebSocket + Web 控制台 + 隧道/MCP/项目/审计）
-│   ├── task-store.mjs        # 持久化 Worker/Task/配置状态与 Prompt 契约包装
+│   ├── server.mjs            # 本地中继（HTTP API + 多会话 WS 池 + CSRF 防护 + SSE 流 + 隧道/MCP/审计）
+│   ├── task-store.mjs        # 持久化 Worker/Task/配置状态、容量上限清理与自适应 Prompt 契约
+│   ├── worktree.mjs          # 中继原生 Git Worktree 生命周期管理（创建、列表、Diff、Merge、删除）
+│   ├── gateway.mjs           # OpenAI (/v1/chat/completions, /v1/models) & Anthropic (/v1/messages) 网关
 │   ├── ui.html               # 零依赖本地 Web 管理控制台（挂载在 /）
-│   └── ws.mjs                # 零依赖 WebSocket 服务端
+│   └── ws.mjs                # 零依赖 RFC 6455 WebSocket 服务端
 ├── remote-mcp/
-│   ├── server.mjs            # 零依赖 Streamable HTTP Workspace MCP 服务端（默认端口 8766）
-│   ├── oauth.mjs             # 零依赖 OAuth 2.0 授权服务（RFC 9728/8414/7591 + PKCE S256）
+│   ├── server.mjs            # Streamable HTTP Workspace MCP 服务端（默认 8766，含公网 /health 路径脱敏）
+│   ├── oauth.mjs             # OAuth 2.0 授权服务（RFC 9728/8414/7591 + PKCE S256 + 隧道 Owner Token 校验）
 │   └── tools.mjs             # 7 个沙箱化工作区工具、Worktree 锁定、只读模式与 Diff 审计
 ├── mcp/
-│   └── server.mjs            # 零依赖 stdio MCP Server（暴露 5 个 Worker 工具）
+│   └── server.mjs            # 零依赖 stdio MCP Server（6 个 Worker 工具 + 中继懒启动 + 实时进度通知）
 ├── agent/
-│   └── ask.mjs               # CLI 客户端（支持异步派单/查询/追问与同步提问）
+│   └── ask.mjs               # CLI 客户端（--wait, --stream, --mode, --model, --thinking-level, --fallback, --worktrees）
 ├── scripts/
-│   └── setup.mjs             # 跨平台一键部署脚本（中继 + Web 控制台 + MCP + Skill）
+│   ├── cli.mjs               # 统一 `gemini-bridge` CLI（setup, plugin, daemon, launch-browser, pack-extension）
+│   ├── setup.mjs             # 自动端口发现部署脚本（中继 + relay-defaults.json + MCP + SKILL.md + --daemon）
+│   ├── plugin-install.mjs    # 一键生成 Antigravity & Claude Code 斜杠命令与 haiku 轻量 Subagent
+│   └── daemon.mjs            # 跨平台开机常驻服务安装器（systemd / launchd / Windows 启动项）
 ├── tests/
 │   ├── protocol-test.mjs     # 中继协议与限频回归测试
 │   ├── worker-test.mjs       # 异步 Worker + 会话复用 + 附件 + MCP stdio 集成测试
 │   ├── remote-mcp-test.mjs   # 内置 Workspace MCP、Web UI、热配置与 Worktree 沙箱测试
-│   ├── v05-features-test.mjs # v0.5.0 OAuth 2.0 PKCE、只读模式、多项目清单与审计 Diff 测试
+│   ├── v05-features-test.mjs # OAuth 2.0 PKCE、只读模式、多项目清单与审计 Diff 测试
+│   ├── v051-ux-test.mjs      # 端口自动发现、wait:true 回调、纯净 Prompt 与模型/思考等级测试
+│   ├── v051-roadmap-test.mjs # CSRF/OAuth 安全、多会话容灾、SSE 流、/worktrees、/v1 网关与 CLI 全链路测试
 │   └── e2e-chrome.mjs        # 真实 Chrome + 本地夹具页 E2E 测试
-├── SKILL.md                  # Agent Skill 规范（一句话自动部署 + 派单验收流程）
+├── SKILL.md                  # Agent Skill 规范（一句话自动部署 + 调度优先编排手册）
 ├── start-relay.cmd           # Windows 快速启动中继
 ├── gemini-ask.cmd            # Windows CLI 快捷脚本
 ├── LICENSE                   # MIT 协议
 └── .gitignore
 ```
 
-**环境要求**：Node.js ≥ 18（推荐 ≥ 22，使用内置 `fetch` 与 `WebSocket`，**零第三方 npm 依赖**），Chrome 或 Edge 浏览器。
+**环境要求**：**Node.js ≥ 18**（推荐 ≥ 22，使用内置 `fetch`、`WebSocket` 与 `zlib`，**零 `npm install` 依赖**），以及 **Chrome、Edge、Brave 或 Chromium** 浏览器。
 
 ---
 
 ## 3. 快速开始
 
-### 方式 0：交给 Agent 一句话自动部署（最省事）
+### 方式 0：免克隆 `npx gemini-bridge` 一键启用（最快）
 
-把仓库 clone 下来后，直接对你的本地 Agent（Antigravity / Claude Code / Codex / Cursor）说一句：
+直接通过 `npx` 运行（或在克隆仓库内运行 `node scripts/cli.mjs`）：
 
-> **“按 `gemini-bridge/SKILL.md` 帮我部署并启用 gemini-bridge”**
-
-Agent 会自动执行零依赖引导脚本 [scripts/setup.mjs](scripts/setup.mjs)（检查 Node、后台启动中继与本地 Web 管理控制台、合并写入 MCP 配置、安装全局 Skill），最后只提示你把 `extension/` 目录加载到浏览器一次即可。
-
-也可以自己一行运行引导脚本：
 ```bash
-node scripts/setup.mjs --workspace /path/to/your/repo --prefix @workspace
+# 1. 自动寻找空闲端口、后台启动中继、写入 relay-defaults.json，并注册 MCP 与 SKILL.md
+npx gemini-bridge setup --workspace /path/to/your/repo --prefix @workspace
+
+# 2. （可选）为 Antigravity 与 Claude Code 一键安装 `/gb*` 斜杠命令及轻量转发 Subagent
+npx gemini-bridge plugin install
+
+# 3. （可选）注册为操作系统后台常驻服务（systemd --user / launchd / Windows 启动项）
+npx gemini-bridge daemon install
+
+# 4. 启动预挂载 MV3 扩展的独立浏览器 Profile（不带 --remote-debugging-port，Google 账号安全登录！）
+npx gemini-bridge launch-browser --provider gemini
 ```
+
+你也可以直接对本地 Agent 说一句话：
+
+> **“按 `SKILL.md` 帮我部署并启用 gemini-bridge。”**
 
 ---
 
 ### 手动 3 步部署
 
-#### 第一步：启动本地中继并打开 Web 管理控制台
-
+#### 第一步：运行引导脚本或直接启动本地中继
 ```bash
+node scripts/setup.mjs --workspace /path/to/repo --prefix @workspace
+# 或在前台直接启动中继：
 node relay/server.mjs
-# Windows 也可直接运行: start-relay.cmd
 ```
+- 若默认 `8765` 端口已被占用，`setup.mjs` 会自动选择空闲端口并更新 `extension/relay-defaults.json`，浏览器扩展会自动识别该端口。
+- 在浏览器打开输出提示的**本地 Web 管理控制台**（默认 **`http://127.0.0.1:8765/`**）。
 
-在浏览器访问 **`http://127.0.0.1:8765/`** 即可直接管理所有参数、登记多个工作区项目、查看配额/任务队列与实时 MCP 审计日志，并一键启停内置 Workspace MCP 与 Cloudflare 隧道。
+#### 第二步：加载浏览器扩展（或用 `launch-browser` 一键拉起）
+- 运行 `node scripts/cli.mjs launch-browser --provider gemini`，**或者**在主力浏览器手动加载一次：
+  1. 打开 `chrome://extensions` 或 `edge://extensions`，开启 **开发者模式（Developer mode）**；
+  2. 点击 **加载已解压的扩展程序（Load unpacked）**，选择 `extension/` 目录（也可用 `npm run pack:extension` 导出干净的 `.zip` 包）；
+  3. 登录任意支持的平台：`gemini.google.com`、`chatgpt.com`、`claude.ai`、`chat.deepseek.com`、`kimi.com` 或 `grok.com`。
 
-也可以在启动前通过环境变量传入默认工作区或自定义连接器前缀（后续均可在 Web 控制台热修改）：
-
-```bash
-# PowerShell
-$env:GB_WORKSPACE_DIR="C:\path\to\repo"
-$env:GB_PROMPT_PREFIX="@workspace"
-node relay/server.mjs
-
-# bash / zsh
-GB_WORKSPACE_DIR="/path/to/repo" GB_PROMPT_PREFIX="@workspace" node relay/server.mjs
-```
-
-#### 第二步：加载浏览器扩展
-
-1. 打开 `chrome://extensions` 或 `edge://extensions`；
-2. 开启 **开发者模式（Developer mode）**；
-3. 点击 **加载已解压的扩展程序（Load unpacked）**，选择本仓库的 `extension/` 目录；
-4. 在浏览器中打开并登录 `https://gemini.google.com`（和/或 `https://chatgpt.com`）。
-
-#### 第三步：验收连接
-
-在本地 Web 管理控制台（`http://127.0.0.1:8765/`）点击 **Probe Gemini** / **Probe ChatGPT**，或运行命令行：
-
+#### 第三步：验收连接与 DOM 健康度
+在本地 Web 管理控制台点击 **Probe**，或运行：
 ```bash
 node agent/ask.mjs --status
-node agent/ask.mjs --probe
-# ChatGPT 可选：
-node agent/ask.mjs --probe --provider chatgpt
+node agent/ask.mjs --probe --provider gemini
+node agent/ask.mjs --probe-models
 ```
-
-看到 `扩展连接: 是` 且 `--probe` 返回的 `editor` 非空即表示就绪（输入框为空时 Gemini 会暂时隐藏发送按钮，`sendButtons: []` 属正常现象）。
+确认 `extensionConnected` 为 `true`、`editor` 非空且 `health.status` 为 `"ok"` 即表示就绪。
 
 ---
 
 ## 4. 内置 Workspace MCP 与本地 Web 控制台（全自闭环自主编码）
 
-无需安装任何第三方网页 MCP 插件。Gemini Bridge 内置了完整的 **Streamable HTTP Workspace MCP Server**（`remote-mcp/server.mjs`），原生集成了 **OAuth 2.0 授权**、**托管 Cloudflare 隧道**、**一键只读保护**、**多项目清单**与**实时审计 Diff 面板**：
+Gemini Bridge 内置了完整的 **Streamable HTTP Workspace MCP Server**（`remote-mcp/server.mjs`），原生集成 **OAuth 2.0 PKCE**、**托管 Cloudflare 隧道**、**一键只读保护**、**多项目清单**与**实时审计 Diff 面板**：
 
-### 配置步骤
-
-1. **打开本地 Web 管理控制台** `http://127.0.0.1:8765/`，设置默认 **Workspace Root**（或在 **Project Inventory** 面板添加多个项目并一键 **Activate**）。
-2. **一键启动 Workspace MCP**（也可独立执行 `node remote-mcp/server.mjs`）：
-   - 默认监听 `http://127.0.0.1:8766`；
-   - 自动生成静态令牌并持久化至 `.gemini-bridge/remote-mcp.json`，OAuth 2.0 动态客户端与令牌持久化至 `.gemini-bridge/oauth.json`。
+1. **打开本地 Web 管理控制台**（`http://127.0.0.1:8765/`），设置默认 **Workspace Root** 或在 **Project Inventory** 登记多个本地仓库。
+2. **一键启动 Workspace MCP**（默认监听 `http://127.0.0.1:8766`；静态令牌持久化于 `.gemini-bridge/remote-mcp.json`，OAuth 状态持久化于 `.gemini-bridge/oauth.json`）。
 3. **通过托管 Cloudflare 隧道暴露 HTTPS**：
-   - **Quick Tunnel（免账号一键启动）**：在 Web 控制台点击 **Start Tunnel** 即可生成临时公网地址 `https://<random>.trycloudflare.com`（自动检测 `PATH` 中的 `cloudflared` 或自动下载到 `.gemini-bridge/bin/`）。
-   - **Pro Named Tunnel（永久自定义域名）**：通过环境变量或 Web 控制台填入 `GB_TUNNEL_TOKEN` 与 `GB_TUNNEL_PUBLIC_URL`（如 `https://mcp.yourdomain.com`），免去重启换域名烦恼。
-   - *（同样支持手动运行 `cloudflared tunnel --url http://127.0.0.1:8766`，或使用 **Tailscale Funnel**、**ngrok** 与自有反向代理。）*
-4. **在 Gemini / ChatGPT 网页端添加 Custom MCP Connector**（按连接器能力任选其一）：
-   - **OAuth 2.0（PKCE S256 + 动态注册）**：直接填入 `https://<你的隧道域名>/mcp`。未鉴权请求会返回 `401` 并携带 `WWW-Authenticate: Bearer resource_metadata="<origin>/.well-known/oauth-protected-resource"`，自动引导完成 `/.well-known/oauth-authorization-server` → `POST /oauth/register` → `/oauth/authorize` 授权确认 → `POST /oauth/token`。
-   - **密钥路径地址**（无需额外请求头与 OAuth 时最省事）：`https://<你的隧道域名>/s/<token>/mcp`
-   - **标准 Bearer 地址**：`https://<你的隧道域名>/mcp`（附带请求头 `Authorization: Bearer <token>`）
-5. **配置自定义触发前缀（可选）**：
-   - 若你在网页端通过 `@` 前缀呼出自定义连接器（例如 `@workspace` 或你自定义的名称），直接在 Web 控制台设置 **Default Prompt Prefix**，或通过 `GB_PROMPT_PREFIX` / `--prefix` / 单任务 `promptPrefix` 灵活指定。
+   - 在 Web 控制台点击 **Start Tunnel** 一键生成免账号 **Quick Tunnel**（`https://<random>.trycloudflare.com`），或配置 `GB_TUNNEL_TOKEN` + `GB_TUNNEL_PUBLIC_URL` 使用永久固定域名 **Pro Named Tunnel**。
+4. **在网页端添加 Custom MCP Connector**：
+   - **OAuth 2.0（PKCE S256 + 动态注册）**：填入 `https://<你的隧道域名>/mcp`。
+     - **公网隧道 Owner Token 强校验（`v0.5.1`）**：当通过公网隧道/代理访问 `/oauth/authorize` 授权确认页时，必须输入本地 Web 控制台中显示的 **Workspace Owner Token** 才能批准授权，彻底防止他人扫到隧道地址后越权接入！
+   - **密钥路径地址**：`https://<你的隧道域名>/s/<token>/mcp`
+   - **标准 Bearer 地址**：`https://<你的隧道域名>/mcp`（请求头 `Authorization: Bearer <token>`）
 
 ### 内置 7 个工作区工具
 
@@ -214,25 +224,26 @@ node agent/ask.mjs --probe --provider chatgpt
 | `list_dir` | 列出指定深度的目录与文件（自动跳过 `.git` 和 `node_modules`，支持可选 `project`） |
 | `search_files` | 在工作区 UTF-8 文本文件中执行正则或子串搜索（支持可选 `project`） |
 | `read_file` | 按行号范围读取文件内容（1-based 闭区间，带体积上限保护，支持可选 `project`） |
-| `write_file` | 在工作区内新建或覆写 UTF-8 文件（自动创建父目录，支持可选 `project`；只读模式下禁用） |
-| `edit_file` | 对工作区文件执行精确字符串替换（支持可选 `project`；只读模式下禁用） |
-| `run_command` | 严格在工作区目录内执行终端命令（内置超时与输出截断保护，支持可选 `project`；只读模式下禁用） |
-| `list_projects` | 返回已登记的多项目清单（含路径存在性、实时 Git 分支）、当前锁定 Worktree、默认工作区与只读状态 |
-
-### 安全防护：动态 Worktree 锁定、只读模式、多项目与审计 Diff
-
-- **动态 Git Worktree 沙箱锁定（最高优先级）**：每次工具被调用前，`remote-mcp/server.mjs` 都会实时读取 `.gemini-bridge/state.json`。当存在状态为 **`running`** 且绑定了 **`worktree`** 的任务时，**所有工具都会强制锁定在该独立 `git worktree` 内**（即使传入了 `project` 参数也不例外；越界或符号链接逃逸均返回 `PATH_OUTSIDE_WORKSPACE`）。
-- **多项目工作区清单**：通过 Web 控制台或中继接口（`GET /projects`、`POST /projects`、`POST /projects/:name/activate`、`DELETE /projects/:name`）管理多个本地仓库。无运行中 worktree 任务时，网页模型可通过 `list_projects` 查看清单并在工具参数中指定 `{ "project": "<项目名>" }` 跨项目只读/编辑，无需切换全局默认工作区。
-- **一键只读 / 完全读写安全模式**：在 Web 控制台实时切换 `remoteMcpReadOnly`（或启动时传入 `GB_REMOTE_READONLY=1`）。开启只读后，`write_file`、`edit_file`、`run_command` 会被立即拦截并返回 `READ_ONLY_MODE`，而读/搜/列目录工具保持可用，适合纯代码审查与架构调研。
-- **实时工具审计日志与 Diff 预览**：所有工具调用（含被只读模式拦截的调用）都会记录到 `.gemini-bridge/mcp-audit.jsonl`（保留最近 200 条），并在 Web 控制台实时刷新展示（`GET /remote-mcp/audit`、`POST /remote-mcp/audit/clear`），点击即可查看参数、退出码与 `edit_file` / `write_file` 的彩色统一 Diff。
+| `write_file` | 在工作区内新建或覆写 UTF-8 文件（只读模式下禁用） |
+| `edit_file` | 对工作区文件执行精确字符串替换并生成彩色统一 Diff 审计（只读模式下禁用） |
+| `run_command` | 严格在工作区目录内执行终端命令（内置超时与输出截断保护；只读模式下禁用） |
+| `list_projects` | 返回已登记的多项目清单（含存在性与实时 Git 分支）、当前锁定 Worktree、默认工作区与只读状态 |
 
 ---
 
-## 5. 接入本地 Agent（MCP & Skill）
+## 5. 接入本地 Agent 与 IDE（Stdio MCP、Skill、`/v1` 网关与 CLI）
 
-### 方式 A：作为 Local Stdio MCP Server 注册（推荐）
+### 两种核心接入模式定位
 
-在你的本地 Agent（Antigravity / Claude Code / Codex / Cursor）MCP 配置中添加：
+| 场景 | 推荐接入方式 | 原因 |
+| :--- | :--- | :--- |
+| **多步自主编码、重构与跑测试修 Bug** | **Stdio MCP（`gemini-bridge-worker`）+ 内置 Workspace MCP（`createWorktree: true`）** | 自动创建并锁定独立 `git worktree` 沙箱，自动放行工具权限卡，完成后通过 `/worktrees` 审查彩色 Diff 并一键合入。 |
+| **Deep Research 深度研究、Canvas 产物与多模态审查** | **Stdio MCP（`mode: "deep_research"` / `attachments`）或 CLI（`--stream`）** | 发送无污染纯净 Prompt，自动确认 Deep Research“开始研究”计划卡，实时推送思考摘要并完整保留 Markdown 代码块与联网 `citations`。 |
+| **IDE `/model` 下拉框交互问答、推理与代码 Review** | **内置 OpenAI / Anthropic `/v1` 本地网关（`http://127.0.0.1:8765/v1`）** | 直接在 Cursor、Cline、Continue、Claude Code 中按标准 `/v1/chat/completions` 或 `/v1/messages` 流式对话，多轮自动复用同一网页标签页。 |
+
+### 方式 A：作为 Local Stdio MCP Server 注册（6 个工具 + 自动懒启动中继）
+
+`npx gemini-bridge setup` 会自动合并配置；也可手动写入 MCP 配置文件（Antigravity `~/.gemini/config/mcp_config.json`、Cursor `~/.cursor/mcp.json`、Claude Code、Codex）：
 
 ```json
 {
@@ -249,48 +260,56 @@ node agent/ask.mjs --probe --provider chatgpt
 }
 ```
 
-*（也可以不在 MCP 环境变量中写死 `GB_PROMPT_PREFIX`，直接在本地 Web 控制台 `http://127.0.0.1:8765/` 中按需热切换默认前缀。）*
+**暴露的 6 个本地 MCP 工具**：
+- `gemini_worker_submit`：提交任务（`prompt`，`wait`：**默认 `true`** 事件驱动等待完成；`provider`：`"gemini" | "chatgpt" | "claude" | "deepseek" | "kimi" | "grok"`；`fallbackProviders`：跨平台容灾列表如 `["chatgpt", "claude"]`；`model`：如 `"Neon" | "Carbon" | "Hydrogen" | "pro" | "thinking" | "GPT-4o"`；`thinkingLevel`：`"low" | "medium" | "high" | "auto"`；`mode`：`"default" | "deep_research" | "canvas" | "web_search"`；以及 `attachments`、`createWorktree`、`repo`、`worktree`、`branch`、`requireResultFile`、`promptPrefix`、`workerId`、`newChat`、`timeoutMs`）。
+- `gemini_worker_wait`：针对 `wait: false` 批量入队任务的零轮询事件回调等待工具（`taskId`, `timeoutMs`），等待期间实时推送 MCP `notifications/progress`（含 `phase`、`thoughtSummary`、`textLen`、`partialText`）。
+- `gemini_worker_status`：非阻塞即时快照查询（返回 `status`、`progress`、`activeModel`、`activeThinkingLevel`、`mode`、`failoverHistory`、`citations`、`artifacts`、`images`、`interactiveCard`、`resultJson`、`text`）。
+- `gemini_worker_followup`：在已有 `workerId` 绑定的原网页对话中继续追问返工（默认 **`wait: true`** 单次返回结果，自动继承 `provider`、`geminiUrl`、`worktree`、`model`、`thinkingLevel` 与 `mode`）。
+- `gemini_worker_list`：列出已知 Worker 与最近任务。
+- `gemini_worker_cancel`：取消仍在排队中的任务。
 
-暴露的 5 个 MCP 工具：
-* `gemini_worker_submit`：提交异步任务（支持 `provider: "gemini" | "chatgpt"`、`attachments: ["本地文件路径"]` 多模态上传、`createWorktree: true` 自动 `git worktree add` 隔离、自定义 `promptPrefix`、`doneMarker`、`timeoutMs`），立即返回 `taskId / workerId / resultFile`。
-* `gemini_worker_status`：查询任务状态（`queued / running / done / failed / blocked / cancelled`）、`provider`、`geminiUrl`、`resultJson`、`uploadedAttachments`、`doneMarkerSeen`、`autoAllowed` 与完整文本。
-* `gemini_worker_followup`：对已有 `workerId` 追问返工（同样支持附带 `attachments` 和 `promptPrefix`），自动复用其绑定的 `provider`、`geminiUrl`、`worktree` 与 `branch`。
-* `gemini_worker_list`：列出已知 Worker 与最近任务。
-* `gemini_worker_cancel`：取消仍在排队中的任务。
+### 方式 B：一键宿主斜杠命令插件 + 常驻调度优先规则
 
-### 方式 B：安装为 Agent Skill + 常驻调度优先规则
-
-1. 将仓库中的 [SKILL.md](SKILL.md) 放入你的全局或项目 `.agents/skills/gemini-bridge/SKILL.md`，Agent 即可按手册自动完成状态自检、派单、轮询与 `git diff` 验收。
-2. **强制“本地 Agent 只调度，执行优先走 `gemini-bridge`”（推荐）**：由于 Skill 为按需触发，建议把下面这段简短规则贴进你的全局或项目 `AGENTS.md` / `GEMINI.md` / `CLAUDE.md` 中，让本地 Agent 默认优先派单执行：
+运行 `npx gemini-bridge plugin install` 即可自动安装 `/gb`、`/gb-gemini`、`/gb-chatgpt`、`/gb-research` 快捷命令（以及 Claude Code 专用的 `haiku` 轻量转发器 `gb-worker`），并建议将以下规则贴入全局或项目 `AGENTS.md` / `GEMINI.md` / `CLAUDE.md`：
 
 ```markdown
-## Subagent 调度规则（gemini-bridge）
-- 本地 Agent 默认作为调度器：只负责需求拆解、派单、轮询状态、审查 `git diff` / `resultJson` 与最终合入。
-- 遇到执行层面任务（多文件编码、重构、补测试、深度调研、图片/PDF/音视频多模态分析），优先调用 `gemini-bridge-worker`（改代码时开启 `createWorktree: true`）委派给网页端 Subagent 执行，而不是全部在本地直接执行。
-- 验收不通过或需要返工时，优先用 `gemini_worker_followup` 复用同一个 `workerId` 会话继续修改。
-- 仅在简单单行改动、中继/扩展离线、触达每日上限（`DAILY_LIMIT_EXCEEDED`）或用户明确要求本地直出时，才由本地 Agent 亲自兜底执行。
+## Subagent 调度规则（gemini-bridge v0.5.1）
+- 本地 Agent 默认作为调度器（Orchestrator）：负责需求拆解、派单给 `gemini-bridge-worker`、审查 `git diff` / `resultJson` / `citations` 并完成合入。
+- 遇到重执行任务（多文件编码、重构、补测试、Deep Research 深度调研、图片/PDF/音视频多模态分析），优先调用 `gemini_worker_submit`（改代码开启 `createWorktree: true`；深度调研开启 `mode: "deep_research"`）。
+- 事件驱动等待（严禁使用 `sleep` 或手动轮询循环！）：`gemini_worker_submit` 与 `gemini_worker_followup` 默认 `wait: true`，单次调用即可直接拿到最终结果；若需批量并发入队，传 `wait: false` 后再用 `gemini_worker_wait` 阻塞等待。
+- 需要修改或返工时，调用 `gemini_worker_followup` 复用同一个 `workerId` 会话。
+- 仅在简单单行修改、所有平台均离线/触达配额上限（`DAILY_LIMIT_EXCEEDED`）或用户明确要求本地直出时，才由本地 Agent 直接执行。
 ```
 
-### 方式 C：CLI 命令行调用
+### 方式 C：内置本地 OpenAI & Anthropic `/v1` IDE 网关
+
+将任意兼容 OpenAI 或 Anthropic 协议的客户端指向本地中继（`http://127.0.0.1:8765`；若配置了 `GB_TOKEN`，通过 `Authorization: Bearer <token>` 或 `x-api-key` 传入）：
+
+- **模型列表**：`GET http://127.0.0.1:8765/v1/models`
+- **OpenAI Chat Completions（Cursor / Cline / Continue）**：`POST http://127.0.0.1:8765/v1/chat/completions`（支持 `stream: true` 实时 SSE 增量输出）
+- **Anthropic Messages API**：`POST http://127.0.0.1:8765/v1/messages`（支持 `stream: true` SSE 与 `thinking` 思考内容块，另含 `POST /v1/messages/count_tokens`）
+
+### 方式 D：CLI 命令行调用（`npx gemini-bridge` 与 `agent/ask.mjs`）
 
 ```bash
-# 异步派单（支持 --provider gemini|chatgpt 与可重复 --file 上传本地多模态附件）
-node agent/ask.mjs --submit --provider chatgpt --file ./screenshot.png --file ./spec.pdf "结合截图和文档给出修改建议"
+# 单次等待完成的自主编码任务（含跨平台自动容灾、思考等级控制与实时流式进度）
+node agent/ask.mjs --submit --wait --stream --provider gemini --fallback chatgpt,claude \
+  --model Neon --thinking-level high --prefix @workspace \
+  --worktree /path/to/worktree "实现 OAuth 刷新令牌轮换并跑通单元测试"
 
-# 异步编码派单（独立 worktree + 自定义连接器前缀）
-node agent/ask.mjs --submit --prefix @workspace --worktree /path/to/worktree "分析 auth 模块并补充单元测试"
+# Deep Research 深度研究（自动点击“开始研究”计划确认卡 + 高保真 Markdown 引用提取）
+node agent/ask.mjs --submit --wait --stream --provider gemini --mode deep_research \
+  "对比 WebTransport 与 WebSocket 在弱网移动端的尾延迟表现并附上引用链接"
 
-# 查询任务状态与 resultJson
-node agent/ask.mjs --task <taskId> --json
+# Claude 或 ChatGPT 多模态本地附件审查
+node agent/ask.mjs --submit --wait --provider claude --file ./ui.png --file ./spec.pdf \
+  "对照需求文档逐条列出截图中的 UI 差异"
 
-# 在同一个对话中追问返工
-node agent/ask.mjs --followup <workerId> "请把刚才失败的边界用例一并修掉"
+# 查看中继托管的 Git Worktrees（也可在 Web 控制台查看彩色 Diff / 一键 Merge / 删除）
+node agent/ask.mjs --worktrees
 
-# 查看所有 Worker
-node agent/ask.mjs --workers
-
-# 同步轻量问答（默认复用当前对话）
-node agent/ask.mjs "用三句话总结 Raft 的选主流程"
+# 将 MV3 扩展打包为干净的跨平台 ZIP 发行包
+npx gemini-bridge pack-extension --out ./dist/gemini-bridge-extension.zip
 ```
 
 ---
@@ -299,20 +318,22 @@ node agent/ask.mjs "用三句话总结 Raft 的选主流程"
 
 | 变量名 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `GB_PORT` | `8765` | 本地中继与 Web 控制台监听端口（仅绑定 `127.0.0.1`） |
-| `GB_TOKEN` | *(空)* | 可选访问令牌；设置后 HTTP 与 WebSocket 均需携带校验（可在 Web 控制台填入） |
-| `GB_MIN_INTERVAL_MS` | `15000` | 两次提问的最小冷却间隔（毫秒，支持 Web 控制台热修改） |
+| `GB_PORT` | `8765` | 本地中继、Web 控制台与 `/v1` 网关监听端口（仅绑定 `127.0.0.1`） |
+| `GB_TOKEN` | *(空)* | 可选访问令牌；启用后对中继 HTTP、`/v1` 网关（`Bearer` / `x-api-key`）及 WebSocket 生效 |
+| `GB_MIN_INTERVAL_MS` | `15000` | 单会话两次提问最小冷却间隔（毫秒，支持 Web 控制台热修改） |
 | `GB_JITTER_MS` | `15000` | 附加随机抖动上限（毫秒，默认总冷却 15～30 秒，支持 Web 控制台热修改） |
 | `GB_DAILY_LIMIT` | `100` | 每日调用上限（设为 `0` 关闭限制，支持 Web 控制台热修改） |
-| `GB_PROMPT_PREFIX` | *(空)* | 异步任务自动添加的首行前缀（例如 `@workspace` 或自定义连接器名称，支持 Web 控制台热修改） |
-| `GB_WORKSPACE_DIR` | *(当前目录)* | 无运行中 worktree 任务时，内置 Workspace MCP 的默认工作区根目录（支持 Web 控制台热修改） |
+| `GB_MAX_TASKS` | `500` | 历史任务保留上限（自动清理最旧的已结束任务及 `.gemini-bridge/results/<id>.json`） |
+| `GB_PROMPT_PREFIX` | *(空)* | 异步任务自动添加的首行连接器前缀（如 `@workspace`，支持 Web 控制台热修改） |
+| `GB_WORKSPACE_DIR` | *(当前目录)* | 空闲时内置 Workspace MCP 的默认工作区根目录（支持 Web 控制台热修改） |
 | `GB_REMOTE_HOST` | `127.0.0.1` | 内置 Workspace MCP 服务端（`remote-mcp/server.mjs`）监听地址 |
 | `GB_REMOTE_PORT` | `8766` | 内置 Workspace MCP 服务端监听端口 |
-| `GB_REMOTE_TOKEN` | *(自动生成)* | 可选固定鉴权令牌；未设置时自动生成并持久化到 `.gemini-bridge/remote-mcp.json` |
-| `GB_REMOTE_READONLY` | *(未启用)* | 设为 `1` 时以只读安全模式启动 Workspace MCP（禁止写文件与执行命令；支持在 Web 控制台一键热切换） |
-| `GB_TUNNEL_TOKEN` | *(空)* | 可选 Cloudflare 固定隧道 Token（进阶固定域名模式；支持在 Web 控制台写入，不回显明文） |
-| `GB_TUNNEL_PUBLIC_URL` | *(空)* | 可选自定义永久 HTTPS 域名（如 `https://mcp.yourdomain.com`），配合 `GB_TUNNEL_TOKEN` 使用 |
-| `GB_CLOUDFLARED_BIN` | *(自动)* | 可选 `cloudflared` 二进制路径（默认优先检测系统 `PATH`，缺失时自动下载至 `.gemini-bridge/bin/`） |
+| `GB_REMOTE_TOKEN` | *(自动生成)* | Workspace MCP 静态令牌暨 Owner Token；默认自动生成并持久化到 `.gemini-bridge/remote-mcp.json` |
+| `GB_REMOTE_READONLY` | *(未启用)* | 设为 `1` 时启用只读安全模式（拦截 `write_file`、`edit_file`、`run_command`；支持 Web 控制台一键热切换） |
+| `GB_OAUTH_REQUIRE_TOKEN` | *(未启用)* | 设为 `1` 时即使在本地直连环回地址下也强制 `/oauth/authorize` 校验 Workspace Owner Token |
+| `GB_TUNNEL_TOKEN` | *(空)* | 可选 Cloudflare 固定隧道 Token（进阶固定域名模式） |
+| `GB_TUNNEL_PUBLIC_URL` | *(空)* | 可选永久 HTTPS 域名（如 `https://mcp.yourdomain.com`），配合 `GB_TUNNEL_TOKEN` 使用 |
+| `GB_CLOUDFLARED_BIN` | *(自动)* | 可选 `cloudflared` 二进制路径（默认检测系统 `PATH` 或自动下载至 `.gemini-bridge/bin/`） |
 | `GB_REMOTE_NO_AUTH` | *(未启用)* | 仅限本地调试：设为 `1` 时关闭 Workspace MCP 令牌与 OAuth 校验 |
 | `GB_MAX_ATTACHMENTS` | `10` | 单次请求最大附件数量 |
 | `GB_MAX_FILE_MB` | `20` | 单附件最大体积（MB） |
@@ -322,13 +343,17 @@ node agent/ask.mjs "用三句话总结 Raft 的选主流程"
 
 ## 7. 运行自动化测试
 
-测试使用隔离端口与临时状态目录，不会干扰 `8765` 上运行的中继或 `8766` 上的 Workspace MCP：
+全部 6 套自动化测试套件均使用独立临时端口与临时状态目录（零 `npm install` 依赖，不会干扰正在运行的中继服务）：
 
 ```bash
+npm test
+# 或单独运行各测试套件：
 node tests/protocol-test.mjs
 node tests/worker-test.mjs
 node tests/remote-mcp-test.mjs
 node tests/v05-features-test.mjs
+node tests/v051-ux-test.mjs
+node tests/v051-roadmap-test.mjs
 ```
 
 ---

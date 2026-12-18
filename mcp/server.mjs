@@ -172,6 +172,10 @@ const TOOLS = [
           enum: ['gemini', 'chatgpt'],
           description: 'Web AI provider to use: "gemini" (default) or "chatgpt".',
         },
+        model: {
+          type: 'string',
+          description: 'Optional web model/mode to select before sending (e.g. "fast", "thinking", "pro", "Neon", "GPT-4o"). Omit to keep whatever model is currently active in the browser tab.',
+        },
         attachments: {
           type: 'array',
           items: { type: 'string' },
@@ -272,6 +276,10 @@ const TOOLS = [
         prompt: {
           type: 'string',
           description: 'Follow-up instructions or revision request.',
+        },
+        model: {
+          type: 'string',
+          description: 'Optional model/mode override for this follow-up (e.g. "fast", "thinking", "pro", "Neon").',
         },
         timeoutMs: {
           type: 'number',
@@ -376,6 +384,7 @@ async function handleToolCall(name, rawArgs, requestParams = {}) {
     const body = { prompt };
     if (workerId !== undefined) body.workerId = workerId;
     if (typeof args.provider === 'string' && args.provider.trim()) body.provider = args.provider.trim();
+    if (typeof args.model === 'string' && args.model.trim()) body.model = args.model.trim();
     if (Array.isArray(args.attachments) && args.attachments.length) body.attachments = args.attachments;
     if (worktree !== undefined) body.worktree = worktree;
     if (branch !== undefined) body.branch = branch;
@@ -423,6 +432,7 @@ async function handleToolCall(name, rawArgs, requestParams = {}) {
       return toolResult({ ok: false, error: { code: 'INVALID_ARGS', message: 'workerId and prompt are required' } }, true);
     }
     const body = { prompt };
+    if (typeof args.model === 'string' && args.model.trim()) body.model = args.model.trim();
     if (Array.isArray(args.attachments) && args.attachments.length) body.attachments = args.attachments;
     if (typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs)) body.timeoutMs = args.timeoutMs;
     if (typeof args.requireResultFile === 'boolean') body.requireResultFile = args.requireResultFile;

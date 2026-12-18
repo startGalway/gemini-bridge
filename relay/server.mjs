@@ -1017,10 +1017,15 @@ function submitAsyncTask(body, { forcedWorker = null, forceFollowup = false } = 
     ? String(body.promptPrefix || '').trim()
     : settings.defaultPromptPrefix;
 
+  const requestedModel = typeof body.model === 'string' && body.model.trim()
+    ? body.model.trim().slice(0, 100)
+    : undefined;
+
   const { task } = taskStore.createTask({
     prompt,
     workerId: requestedWorkerId,
     provider,
+    model: requestedModel,
     worktree: forceFollowup ? undefined : body.worktree,
     branch: forceFollowup ? undefined : body.branch,
     doneMarker: body.doneMarker,
@@ -1034,6 +1039,7 @@ function submitAsyncTask(body, { forcedWorker = null, forceFollowup = false } = 
   const payload = {
     prompt: task.wrappedPrompt,
     provider,
+    model: task.model || undefined,
     timeoutMs,
     newChat,
     chatUrl,
@@ -1366,6 +1372,7 @@ const server = http.createServer(async (req, res) => {
       const payload = {
         prompt,
         provider,
+        model: (typeof body.model === 'string' && body.model.trim()) ? body.model.trim().slice(0, 100) : undefined,
         timeoutMs,
         newChat: body.newChat === true,
         newTab: body.newTab === true,

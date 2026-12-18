@@ -319,6 +319,7 @@ try {
           text: 'Mock v0.5.1 reply #' + (askIndex + 1) + '\n' + (p.doneMarker || '<<TASK_DONE>>'),
           url: replyUrl,
           title: 'Gemini',
+          activeModel: p.model ? ('Active:' + p.model) : 'Neon',
           elapsedMs: delay,
           newChat: !!p.newChat,
           doneMarkerSeen: true,
@@ -606,22 +607,80 @@ try {
     mcpWaitData,
   );
 
-  // 4) CLI agent/ask.mjs --submit --wait
+  // 4) CLI agent/ask.mjs --submit --wait --model thinking
   mockAskDelayMs = 100;
   const cliWaitRun = await runNodeScript(
     path.join(ROOT, 'agent', 'ask.mjs'),
-    ['--submit', '--wait', '--json', 'CLI event-driven wait check'],
+    ['--submit', '--wait', '--model', 'thinking', '--json', 'CLI event-driven wait check'],
     { GB_RELAY: BASE },
   );
   const cliWaitJson = cliWaitRun.exitCode === 0 ? JSON.parse(cliWaitRun.stdout) : null;
+  const cliWaitAsk = receivedAsks[receivedAsks.length - 1] || {};
   check(
     cliWaitRun.exitCode === 0 &&
     cliWaitJson &&
     cliWaitJson.ok === true &&
     cliWaitJson.data &&
-    cliWaitJson.data.status === 'done',
-    'CLI agent/ask.mjs --submit --wait resolves completed task via event callback',
-    cliWaitJson || cliWaitRun.stderr,
+    cliWaitJson.data.status === 'done' &&
+    cliWaitAsk.model === 'thinking' &&
+    cliWaitJson.data.model === 'thinking' &&
+    cliWaitJson.data.activeModel === 'Active:thinking',
+    'CLI agent/ask.mjs --submit --wait --model thinking forwards model & persists activeModel',
+    { cliWaitJson: cliWaitJson && cliWaitJson.data, askModel: cliWaitAsk.model, stderr: cliWaitRun.stderr },
+  );
+
+  // 5) Model selection passthrough: MCP submit (model: "fast") -> followup inherits "fast" -> followup overrides to "pro"
+  const mcpModelSubmitResp = await mcp.request('tools/call', {
+    name: 'gemini_worker_submit',
+    arguments: { prompt: 'Test model selection fast', model: 'fast' },
+  });
+  const mcpModelSubmitData = parseMcpToolPayload(mcpModelSubmitResp);
+  const modelSubmitAsk = receivedAsks[receivedAsks.length - 1] || {};
+  check(
+    mcpModelSubmitResp.result && !mcpModelSubmitResp.result.isError &&
+    mcpModelSubmitData &&
+    mcpModelSubmitData.ok === true &&
+    mcpModelSubmitData.data.status === 'done' &&
+    modelSubmitAsk.model === 'fast' &&
+    mcpModelSubmitData.data.model === 'fast' &&
+    mcpModelSubmitData.data.activeModel === 'Active:fast',
+    'MCP gemini_worker_submit forwards model="fast" to extension and records activeModel',
+    { data: mcpModelSubmitData && mcpModelSubmitData.data, askModel: modelSubmitAsk.model },
+  );
+  const modelWorkerId = mcpModelSubmitData.data.workerId;
+
+  const mcpModelInheritResp = await mcp.request('tools/call', {
+    name: 'gemini_worker_followup',
+    arguments: { workerId: modelWorkerId, prompt: 'Follow-up inheriting worker model' },
+  });
+  const mcpModelInheritData = parseMcpToolPayload(mcpModelInheritResp);
+  const modelInheritAsk = receivedAsks[receivedAsks.length - 1] || {};
+  check(
+    mcpModelInheritResp.result && !mcpModelInheritResp.result.isError &&
+    mcpModelInheritData &&
+    mcpModelInheritData.ok === true &&
+    modelInheritAsk.model === 'fast' &&
+    mcpModelInheritData.data.model === 'fast' &&
+    mcpModelInheritData.data.activeModel === 'Active:fast',
+    'MCP gemini_worker_followup inherits worker model="fast" when omitted',
+    { data: mcpModelInheritData && mcpModelInheritData.data, askModel: modelInheritAsk.model },
+  );
+
+  const mcpModelOverrideResp = await mcp.request('tools/call', {
+    name: 'gemini_worker_followup',
+    arguments: { workerId: modelWorkerId, prompt: 'Follow-up switching to pro', model: 'pro' },
+  });
+  const mcpModelOverrideData = parseMcpToolPayload(mcpModelOverrideResp);
+  const modelOverrideAsk = receivedAsks[receivedAsks.length - 1] || {};
+  check(
+    mcpModelOverrideResp.result && !mcpModelOverrideResp.result.isError &&
+    mcpModelOverrideData &&
+    mcpModelOverrideData.ok === true &&
+    modelOverrideAsk.model === 'pro' &&
+    mcpModelOverrideData.data.model === 'pro' &&
+    mcpModelOverrideData.data.activeModel === 'Active:pro',
+    'MCP gemini_worker_followup overrides model to "pro" and updates activeModel',
+    { data: mcpModelOverrideData && mcpModelOverrideData.data, askModel: modelOverrideAsk.model },
   );
 
   console.log('\nv0.5.1 UX test ' + (process.exitCode ? 'FAILED' : 'PASSED') + ' (' + passed + ' checks)');

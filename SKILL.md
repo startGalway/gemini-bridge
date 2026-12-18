@@ -127,18 +127,18 @@ Pass local file paths in `attachments` (MCP) or `--file` (CLI, repeatable):
 ## 4. MCP Tools & CLI Reference
 
 ### Exposed Local Stdio MCP Tools (`<dir>/mcp/server.mjs`)
-- `gemini_worker_submit`: Submit a worker task (`prompt`, optional `wait`: default `true` via event-driven callback / set `false` for non-blocking `queued` receipt, `requireResultFile`: default `false` unless `worktree`/`createWorktree` is set, `provider`: `"gemini"|"chatgpt"`, `attachments`, `promptPrefix`, `createWorktree`, `repo`, `worktree`, `branch`, `workerId`, `newChat`, `timeoutMs`, `doneMarker`).
+- `gemini_worker_submit`: Submit a worker task (`prompt`, optional `wait`: default `true` via event-driven callback / set `false` for non-blocking `queued` receipt, `requireResultFile`: default `false` unless `worktree`/`createWorktree` is set, `provider`: `"gemini"|"chatgpt"`, `model`: optional web model/mode name such as `"fast"`, `"thinking"`, `"pro"`, `"Neon"`, `"GPT-4o"`, `attachments`, `promptPrefix`, `createWorktree`, `repo`, `worktree`, `branch`, `workerId`, `newChat`, `timeoutMs`, `doneMarker`).
 - `gemini_worker_wait`: Event-driven callback wait (`taskId`, optional `timeoutMs`) — blocks on `GET /tasks/:id/wait` with zero polling (emitting MCP progress notifications if `progressToken` is provided) and returns immediately when the task completes.
-- `gemini_worker_status`: Non-blocking snapshot of `status`, `provider`, `text`, `resultJson`, `uploadedAttachments`, `geminiUrl`, `doneMarkerSeen`, `autoAllowed`, and `error`.
-- `gemini_worker_followup`: Follow up on an existing `workerId` (defaults to `wait: true` event-driven callback; also supports `wait: false`, `requireResultFile`, `attachments`, `promptPrefix`, `timeoutMs`).
+- `gemini_worker_status`: Non-blocking snapshot of `status`, `provider`, `model`, `activeModel`, `text`, `resultJson`, `uploadedAttachments`, `geminiUrl`, `doneMarkerSeen`, `autoAllowed`, and `error`.
+- `gemini_worker_followup`: Follow up on an existing `workerId` (defaults to `wait: true` event-driven callback; inherits the worker's `model` unless overridden; also supports `wait: false`, `model`, `requireResultFile`, `attachments`, `promptPrefix`, `timeoutMs`).
 - `gemini_worker_list`: List known workers and recent tasks.
 - `gemini_worker_cancel`: Cancel a still-queued task by `taskId`.
 
 ### CLI Commands
 ```bash
-node <dir>/agent/ask.mjs --submit [--wait] [--provider gemini|chatgpt] [--prefix @workspace] [--file <path>] [--worktree <path>] "Task"
+node <dir>/agent/ask.mjs --submit [--wait] [--provider gemini|chatgpt] [--model fast|thinking|pro] [--prefix @workspace] [--file <path>] [--worktree <path>] "Task"
 node <dir>/agent/ask.mjs --task <taskId> [--wait] --json
-node <dir>/agent/ask.mjs --followup <workerId> [--wait] [--prefix @workspace] [--file <path>] "Revision"
+node <dir>/agent/ask.mjs --followup <workerId> [--wait] [--model <name>] [--prefix @workspace] [--file <path>] "Revision"
 node <dir>/agent/ask.mjs --workers
 node <dir>/agent/ask.mjs --status
 node <dir>/agent/ask.mjs --probe [--provider chatgpt]

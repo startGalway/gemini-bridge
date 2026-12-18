@@ -41,6 +41,9 @@ const HELP = `Gemini Bridge CLI
   --require-result-file  配合 --submit / --followup 强制要求在提示词中附带 resultFile JSON 合约（无 worktree 时生效）
   --workers           列出已记录的 worker 列表（GET /workers）
   --worker <id>       配合 --submit 指定 workerId
+  --provider <name>   指定网页端提供方：gemini（默认）或 chatgpt
+  --model <name>      可选：在发送前自动切换网页端模型/模式（如 fast / thinking / pro / Neon / GPT-4o）
+  --file <path>       附加本地文件用于多模态分析（图片/PDF/音视频/代码，可重复指定）
   --worktree <path>   配合 --submit 指定工作目录 / git worktree 路径
   --branch <name>     配合 --submit 指定 git 分支名
   --done-marker <str> 配合 --submit / --followup 指定完成标记（默认 <<TASK_DONE>>）
@@ -79,6 +82,7 @@ function parseArgs(argv) {
     workers: false,
     worker: undefined,
     provider: undefined,
+    model: undefined,
     attachments: [],
     worktree: undefined,
     branch: undefined,
@@ -112,6 +116,7 @@ function parseArgs(argv) {
     else if (a === '--workers') opts.workers = true;
     else if (a === '--worker') opts.worker = next();
     else if (a === '--provider') opts.provider = String(next()).trim().toLowerCase();
+    else if (a === '--model') opts.model = String(next()).trim();
     else if (a === '--file' || a === '--attach') opts.attachments.push(next());
     else if (a === '--worktree') opts.worktree = next();
     else if (a === '--branch') opts.branch = next();
@@ -184,6 +189,8 @@ function printTaskResult(t, timedOut = false) {
     'taskId: ' + t.taskId + '\n' +
     'workerId: ' + t.workerId + '\n' +
     'status: ' + t.status + (timedOut ? ' (timedOut)' : '') + '\n' +
+    (t.model ? 'model: ' + t.model + '\n' : '') +
+    (t.activeModel ? 'activeModel: ' + t.activeModel + '\n' : '') +
     (t.worktree ? 'worktree: ' + t.worktree + '\n' : '') +
     (t.branch ? 'branch: ' + t.branch + '\n' : '') +
     (t.geminiUrl ? 'geminiUrl: ' + t.geminiUrl + '\n' : '') +
@@ -290,6 +297,7 @@ async function main() {
 
   if (opts.followup) {
     const body = { prompt, autoAllow: opts.autoAllow };
+    if (opts.model !== undefined) body.model = opts.model;
     if (opts.attachments.length) body.attachments = opts.attachments;
     if (opts.timeout !== undefined) body.timeoutMs = opts.timeout;
     if (opts.stable !== undefined) body.stableMs = opts.stable;
@@ -326,6 +334,7 @@ async function main() {
     const body = { prompt, autoAllow: opts.autoAllow };
     if (opts.worker !== undefined) body.workerId = opts.worker;
     if (opts.provider !== undefined) body.provider = opts.provider;
+    if (opts.model !== undefined) body.model = opts.model;
     if (opts.attachments.length) body.attachments = opts.attachments;
     if (opts.worktree !== undefined) body.worktree = opts.worktree;
     if (opts.branch !== undefined) body.branch = opts.branch;
@@ -363,6 +372,7 @@ async function main() {
 
   const body = { prompt, newChat: opts.newChat, newTab: opts.newTab, debug: opts.debug, autoAllow: opts.autoAllow };
   if (opts.provider !== undefined) body.provider = opts.provider;
+  if (opts.model !== undefined) body.model = opts.model;
   if (opts.attachments.length) body.attachments = opts.attachments;
   if (opts.timeout !== undefined) body.timeoutMs = opts.timeout;
   if (opts.stable !== undefined) body.stableMs = opts.stable;

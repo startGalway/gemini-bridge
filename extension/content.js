@@ -687,7 +687,172 @@
       },
       errors,
       provider: currentProvider(),
+      activeModel: getActiveModelName(),
       fileInputCount: document.querySelectorAll('input[type="file"]').length,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Model / Mode selector (Gemini bard-mode-menu-button & ChatGPT model-switcher)
+  // ---------------------------------------------------------------------------
+  const GEMINI_MODEL_SWITCHER_SELECTORS = [
+    '[data-test-id="bard-mode-menu-button"]',
+    'button.input-area-switch',
+    'bard-mode-switcher button',
+    'button[aria-label*="模式选择器"]',
+    'button[aria-label*="mode picker" i]',
+  ];
+
+  const CHATGPT_MODEL_SWITCHER_SELECTORS = [
+    'button[data-testid="model-switcher-dropdown-button"]',
+    '[data-testid="model-switcher-dropdown-button"]',
+    'button[aria-label*="Model selector" i]',
+    'button[aria-label*="切换模型"]',
+    'button[aria-label*="模型选择器"]',
+  ];
+
+  const MODEL_ALIAS_GROUPS = [
+    ['fast', 'flash', '快速'],
+    ['thinking', 'think', '思考', '推理'],
+    ['pro', '专业'],
+  ];
+
+  function findModelSwitcherButton() {
+    const selectors = currentProvider() === 'chatgpt'
+      ? CHATGPT_MODEL_SWITCHER_SELECTORS
+      : GEMINI_MODEL_SWITCHER_SELECTORS;
+    for (const sel of selectors) {
+      let els = [];
+      try { els = Array.from(document.querySelectorAll(sel)); } catch (_) { els = []; }
+      const visible = els.filter(isVisible);
+      if (visible.length) return visible[0];
+    }
+    return null;
+  }
+
+  function getActiveModelName(btn) {
+    const el = btn || findModelSwitcherButton();
+    if (!el) return null;
+    const text = normText(el.innerText || el.textContent || '');
+    if (text) return text.slice(0, 80);
+    const aria = normText(el.getAttribute('aria-label') || '');
+    const m = aria.match(/[“"「]([^”"」]{1,60})[”"」]/);
+    if (m && m[1]) return m[1].trim();
+    return aria ? aria.slice(0, 80) : null;
+  }
+
+  function expandModelAliases(requested) {
+    const q = normText(requested).toLowerCase();
+    if (!q) return [];
+    const tokens = new Set([q]);
+    for (const group of MODEL_ALIAS_GROUPS) {
+      if (group.some((k) => q === k || q.includes(k))) {
+        for (const k of group) tokens.add(k);
+      }
+    }
+    return Array.from(tokens);
+  }
+
+  function modelMatchScore(candidateText, requested) {
+    const cand = normText(candidateText).toLowerCase();
+    const q = normText(requested).toLowerCase();
+    if (!cand || !q) return 0;
+    if (cand === q) return 100;
+    if (cand.startsWith(q + ' ') || cand.startsWith(q + '\n')) return 90;
+    if (cand.includes(q)) return 80;
+    const aliases = expandModelAliases(q);
+    for (const alias of aliases) {
+      if (alias === q) continue;
+      if (cand === alias) return 75;
+      if (cand.includes(alias)) return 65;
+    }
+    return 0;
+  }
+
+  function findVisibleModelMenuItems() {
+    const sel = [
+      '.cdk-overlay-container [role="menuitem"]',
+      '.cdk-overlay-container [role="menuitemradio"]',
+      '.cdk-overlay-container [role="option"]',
+      '.cdk-overlay-container button.mat-mdc-menu-item',
+      '.cdk-overlay-container button[role="menuitem"]',
+      '.cdk-overlay-container button',
+      '[data-radix-popper-content-wrapper] [role="menuitem"]',
+      '[data-radix-popper-content-wrapper] [role="option"]',
+      '[role="menu"] [role="menuitem"]',
+      '[role="listbox"] [role="option"]',
+    ].join(', ');
+    let els = [];
+    try { els = Array.from(document.querySelectorAll(sel)); } catch (_) { els = []; }
+    const seen = new Set();
+    const out = [];
+    for (const el of els) {
+      if (seen.has(el) || !isVisible(el) || isDisabled(el)) continue;
+      const text = normText(el.innerText || el.textContent || el.getAttribute('aria-label') || '');
+      if (!text || text.length > 260) continue;
+      seen.add(el);
+      out.push({ el, text });
+    }
+    return out;
+  }
+
+  async function selectModelIfNeeded(requestedModel) {
+    const req = typeof requestedModel === 'string' ? requestedModel.trim() : '';
+    const switcher = findModelSwitcherButton();
+    const current = getActiveModelName(switcher);
+    if (!req) {
+      return { requested: null, activeModel: current, switched: false };
+    }
+    if (!switcher) {
+      throw new BridgeError('MODEL_SWITCHER_NOT_FOUND', '未找到模型选择器按钮，无法切换到模型: ' + req, {
+        provider: currentProvider(), requested: req,
+      });
+    }
+    if (current && modelMatchScore(current, req) >= 65) {
+      return { requested: req, activeModel: current, switched: false, alreadySelected: true };
+    }
+
+    try { switcher.click(); } catch (e) {
+      throw new BridgeError('MODEL_SWITCH_FAILED', '点击模型选择器失败: ' + String((e && e.message) || e));
+    }
+
+    let items = [];
+    const openStart = now();
+    while (now() - openStart < 3000) {
+      await sleep(randInt(150, 260));
+      items = findVisibleModelMenuItems().filter((x) => x.el !== switcher);
+      if (items.length) break;
+    }
+
+    let best = null;
+    for (const item of items) {
+      const score = modelMatchScore(item.text, req);
+      if (score > 0 && (!best || score > best.score)) {
+        best = { ...item, score };
+      }
+    }
+
+    if (!best) {
+      try { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })); } catch (_) { /* ignore */ }
+      try { switcher.click(); } catch (_) { /* ignore */ }
+      throw new BridgeError('MODEL_NOT_FOUND', '未在模型列表中找到匹配的模型: ' + req, {
+        requested: req,
+        currentModel: current,
+        availableOptions: items.map((i) => i.text.slice(0, 80)).slice(0, 15),
+      });
+    }
+
+    try { best.el.click(); } catch (e) {
+      throw new BridgeError('MODEL_SWITCH_FAILED', '点击目标模型项失败: ' + String((e && e.message) || e));
+    }
+    await sleep(randInt(300, 600));
+    const after = getActiveModelName() || best.text.slice(0, 80);
+    return {
+      requested: req,
+      previousModel: current,
+      activeModel: after,
+      matchedOption: best.text.slice(0, 80),
+      switched: true,
     };
   }
 
@@ -933,6 +1098,9 @@
     const baseline = new Set(getResponseElements());
     const newResponses = () => getResponseElements().filter((e) => !baseline.has(e));
 
+    // 3.2) Optional model / mode selection (skips if already active).
+    const modelSwitch = await selectModelIfNeeded(payload && payload.model);
+
     // 3.5) Optional multimodal file attachments upload.
     const uploadedAttachments = await uploadAttachments(editor, payload && payload.attachments);
 
@@ -1042,6 +1210,8 @@
             return {
               text: lastText,
               provider: currentProvider(),
+              activeModel: (modelSwitch && modelSwitch.activeModel) || getActiveModelName(),
+              modelSwitch: (modelSwitch && modelSwitch.requested) ? modelSwitch : undefined,
               elapsedMs: now() - t0,
               url: location.href,
               title: document.title,

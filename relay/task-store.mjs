@@ -132,6 +132,7 @@ export class TaskStore {
             this.workers.set(w.workerId, {
               workerId: w.workerId,
               provider: typeof w.provider === 'string' ? w.provider : 'gemini',
+              model: typeof w.model === 'string' && w.model.trim() ? w.model.trim() : null,
               geminiUrl: typeof w.geminiUrl === 'string' ? w.geminiUrl : null,
               worktree: typeof w.worktree === 'string' ? w.worktree : null,
               branch: typeof w.branch === 'string' ? w.branch : null,
@@ -151,6 +152,8 @@ export class TaskStore {
               taskId: t.taskId,
               workerId: typeof t.workerId === 'string' ? t.workerId : '',
               provider: typeof t.provider === 'string' ? t.provider : 'gemini',
+              model: typeof t.model === 'string' && t.model.trim() ? t.model.trim() : null,
+              activeModel: typeof t.activeModel === 'string' && t.activeModel.trim() ? t.activeModel.trim() : null,
               status: typeof t.status === 'string' ? t.status : 'failed',
               prompt: typeof t.prompt === 'string' ? t.prompt : '',
               wrappedPrompt: typeof t.wrappedPrompt === 'string' ? t.wrappedPrompt : '',
@@ -345,6 +348,7 @@ export class TaskStore {
     prompt,
     workerId,
     provider,
+    model,
     worktree,
     branch,
     doneMarker,
@@ -363,6 +367,9 @@ export class TaskStore {
     const resolvedProvider = (typeof provider === 'string' && provider.trim())
       ? provider.trim().toLowerCase()
       : (worker && worker.provider ? worker.provider : 'gemini');
+    const resolvedModel = model !== undefined
+      ? (typeof model === 'string' && model.trim() ? model.trim() : null)
+      : (worker && worker.model ? worker.model : null);
     const resolvedWorktree = worktree !== undefined
       ? (typeof worktree === 'string' && worktree.trim() ? worktree.trim() : null)
       : (worker ? worker.worktree : null);
@@ -374,6 +381,7 @@ export class TaskStore {
       worker = {
         workerId: resolvedWorkerId,
         provider: resolvedProvider,
+        model: resolvedModel,
         geminiUrl: null,
         worktree: resolvedWorktree,
         branch: resolvedBranch,
@@ -385,6 +393,7 @@ export class TaskStore {
       this.workers.set(resolvedWorkerId, worker);
     } else {
       if (provider !== undefined) worker.provider = resolvedProvider;
+      if (model !== undefined) worker.model = resolvedModel;
       if (worktree !== undefined) worker.worktree = resolvedWorktree;
       if (branch !== undefined) worker.branch = resolvedBranch;
       worker.lastTaskId = taskId;
@@ -415,6 +424,8 @@ export class TaskStore {
       taskId,
       workerId: resolvedWorkerId,
       provider: resolvedProvider,
+      model: resolvedModel,
+      activeModel: null,
       status: 'queued',
       prompt,
       wrappedPrompt,
@@ -479,6 +490,9 @@ export class TaskStore {
         : (data.text != null ? String(data.text) : null);
       task.autoAllowed = Array.isArray(data.autoAllowed) ? data.autoAllowed : [];
       task.uploadedAttachments = Array.isArray(data.uploadedAttachments) ? data.uploadedAttachments : [];
+      if (typeof data.activeModel === 'string' && data.activeModel.trim()) {
+        task.activeModel = data.activeModel.trim();
+      }
       task.doneMarkerSeen = !!data.doneMarkerSeen;
       task.error = null;
       task.status = 'done';

@@ -837,6 +837,14 @@
     return best;
   }
 
+  function extractThinkingLevelFromButtonLabel(buttonText) {
+    const t = normText(buttonText);
+    if (!t) return null;
+    // Gemini displays e.g. "Neon 高", "Neon 中", "Neon 低", "Neon High", "Neon Medium", "Neon Low"
+    const m = t.match(/(?:^|\s)(高|中|低|最低|自动|high|medium|low|minimal|auto)(?:\s|$)/i);
+    return m && m[1] ? m[1].trim() : null;
+  }
+
   function isItemSelected(el) {
     if (!el) return false;
     if (el.getAttribute('aria-checked') === 'true') return true;
@@ -844,8 +852,9 @@
     if (el.getAttribute('aria-pressed') === 'true') return true;
     if (el.getAttribute('aria-current') && el.getAttribute('aria-current') !== 'false') return true;
     if (el.checked === true) return true;
+    // Note: intentionally exclude `.active` because Gemini gem-menu-item uses `.active` for hover/focus!
     const cls = String(el.className || '');
-    if (/(?:^|\s)(?:selected|is-selected|active|checked|mat-button-toggle-checked|mat-mdc-radio-checked|mdc-list-item--selected)(?:\s|$)/i.test(cls)) {
+    if (/(?:^|\s)(?:selected|is-selected|checked|mat-button-toggle-checked|mat-mdc-radio-checked|mdc-list-item--selected)(?:\s|$)/i.test(cls)) {
       return true;
     }
     try {
@@ -906,9 +915,15 @@
         seen.add(el);
         const text = normText(el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '');
         if (!text || text.length > 320) continue;
+        let primaryLabel = '';
+        try {
+          const lblEl = el.querySelector('.label, .menu-text, .gem-menu-item-label');
+          if (lblEl) primaryLabel = normText(lblEl.innerText || lblEl.textContent || '');
+        } catch (_) { /* ignore */ }
         raw.push({
           el,
           text,
+          primaryLabel: primaryLabel || undefined,
           ariaLabel: normText(el.getAttribute('aria-label') || '') || undefined,
           role: el.getAttribute('role') || undefined,
           testId: el.getAttribute('data-test-id') || el.getAttribute('data-testid') || undefined,
@@ -1071,6 +1086,17 @@
     const req = normText(requestedLevel);
     if (!req) return { requested: null, activeThinkingLevel: null, switched: false };
 
+    // Fast path: if the mode switcher button already shows the requested thinking level (e.g. "Neon 高"), skip clicking!
+    const btnThinking = extractThinkingLevelFromButtonLabel(getActiveModelName(switcher));
+    if (btnThinking && thinkingLevelMatchScore(btnThinking, req) >= 80) {
+      return {
+        requested: req,
+        activeThinkingLevel: btnThinking,
+        switched: false,
+        alreadySelected: true,
+      };
+    }
+
     let items = await openModelMenu(switcher);
 
     const findBestThinkingItem = (list) => {
@@ -1080,7 +1106,9 @@
         // Skip the submenu trigger button itself (e.g. "思考等级")
         const isTrigger = THINKING_TRIGGER_RE.test(item.text) && item.text.length <= 40;
         if (isTrigger) continue;
-        const score = thinkingLevelMatchScore(item.text, req);
+        // Prefer matching primaryLabel (e.g. "高" / "中" / "低") so sublabels like "深度适中" never collide with "high/深度".
+        const primaryScore = item.primaryLabel ? thinkingLevelMatchScore(item.primaryLabel, req) : 0;
+        const score = primaryScore > 0 ? primaryScore : thinkingLevelMatchScore(item.text, req);
         if (score > 0 && (!best || score > best.score)) {
           best = { ...item, score };
         }
@@ -1088,43 +1116,43 @@
       return best;
     };
 
-    // 1) Check if thinking level options are already visible in the opened popover.
-    let best = findBestThinkingItem(items);
-
-    // 2) Otherwise look for a nested thinking-level trigger (e.g. "思考等级" / "Thinking level").
-    if (!best) {
-      const trigger = items.find((item) => !item.disabled && (
-        THINKING_TRIGGER_RE.test(item.text) ||
-        (item.ariaLabel && THINKING_TRIGGER_RE.test(item.ariaLabel))
-      ));
-      if (trigger) {
-        const beforeEls = new Set(items.map((i) => i.el));
-        try {
-          trigger.el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
-          trigger.el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-          trigger.el.click();
-        } catch (e) {
-          await closeOverlays(switcher);
-          throw new BridgeError('THINKING_LEVEL_SWITCH_FAILED', '点击思考等级入口失败: ' + String((e && e.message) || e));
-        }
-
-        const subStart = now();
-        let subItems = [];
-        while (now() - subStart < 2500) {
-          await sleep(randInt(160, 240));
-          const allNow = findOverlayInteractiveItems(switcher);
-          const fresh = allNow.filter((x) => !beforeEls.has(x.el) && x.el !== trigger.el);
-          if (fresh.length > 0 || findVisibleOverlaySliders().length > 0) {
-            await sleep(180);
-            const settled = findOverlayInteractiveItems(switcher);
-            subItems = settled.filter((x) => !beforeEls.has(x.el) && x.el !== trigger.el);
-            items = settled;
-            break;
-          }
-          items = allNow;
-        }
-        best = findBestThinkingItem(subItems.length ? subItems : items);
+    // 1) If a nested thinking-level trigger (e.g. "思考等级" / "Thinking level") exists in the primary menu,
+    //    ALWAYS open that submenu first and match strictly within the newly revealed submenu items!
+    let best = null;
+    const trigger = items.find((item) => !item.disabled && (
+      THINKING_TRIGGER_RE.test(item.text) ||
+      (item.ariaLabel && THINKING_TRIGGER_RE.test(item.ariaLabel))
+    ));
+    if (trigger) {
+      const beforeEls = new Set(items.map((i) => i.el));
+      try {
+        trigger.el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+        trigger.el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        trigger.el.click();
+      } catch (e) {
+        await closeOverlays(switcher);
+        throw new BridgeError('THINKING_LEVEL_SWITCH_FAILED', '点击思考等级入口失败: ' + String((e && e.message) || e));
       }
+
+      const subStart = now();
+      let subItems = [];
+      while (now() - subStart < 2500) {
+        await sleep(randInt(160, 240));
+        const allNow = findOverlayInteractiveItems(switcher);
+        const fresh = allNow.filter((x) => !beforeEls.has(x.el) && x.el !== trigger.el);
+        if (fresh.length > 0 || findVisibleOverlaySliders().length > 0) {
+          await sleep(180);
+          const settled = findOverlayInteractiveItems(switcher);
+          subItems = settled.filter((x) => !beforeEls.has(x.el) && x.el !== trigger.el);
+          items = settled;
+          break;
+        }
+        items = allNow;
+      }
+      best = findBestThinkingItem(subItems);
+    } else {
+      // No nested trigger: check if thinking level options are directly visible in the opened popover.
+      best = findBestThinkingItem(items);
     }
 
     // 3) If a matching thinking option button/radio/menuitem was found, select it.
@@ -1574,28 +1602,34 @@
     }
 
     // 6) Confirm the message was accepted; fall back to a synthetic Enter key if needed.
-    const accepted = () => findStopButtons().length > 0 || newResponses().length > 0 || isEditorEmpty(editor);
+    const accepted = () => {
+      const curEditor = findEditor() || editor;
+      return findStopButtons().length > 0 || newResponses().length > 0 || (curEditor && isEditorEmpty(curEditor));
+    };
     let acceptedOk = false;
     let enterTried = false;
     {
       const start = now();
-      while (now() - start < 5000 && now() < overallDeadline) {
+      while (now() - start < 12000 && now() < overallDeadline) {
         if (accepted()) { acceptedOk = true; break; }
         if (!enterTried && now() - start > 2500) {
           enterTried = true;
-          pressEnter(editor);
+          pressEnter(findEditor() || editor);
         }
         await sleep(150);
       }
+      // Re-check once after loop exit in case a background-tab throttled sleep crossed the deadline.
+      if (!acceptedOk && accepted()) acceptedOk = true;
     }
     if (!acceptedOk && !clicked) {
       enterTried = true;
-      pressEnter(editor);
+      pressEnter(findEditor() || editor);
       const start = now();
-      while (now() - start < 3000 && now() < overallDeadline) {
+      while (now() - start < 5000 && now() < overallDeadline) {
         if (accepted()) { acceptedOk = true; break; }
         await sleep(150);
       }
+      if (!acceptedOk && accepted()) acceptedOk = true;
     }
     if (!acceptedOk) {
       throw new BridgeError('SEND_FAILED', '未能确认消息已发出（发送按钮不可用或页面结构已变化）', {

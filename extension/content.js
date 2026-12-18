@@ -558,31 +558,35 @@
   const PERMISSION_LABELS = {
     always: [
       '始终允许', '总是允许', '一律允许', '始終允許', '總是允許', '一律允許',
+      '在此对话中允许', '在此聊天中允许', '本次会话始终允许', '在此對話中允許',
       'always allow', 'allow always', 'always',
+      'allow for this chat', 'allow for this conversation', 'allow for this session', 'always allow for this chat',
       '常に許可', '항상 허용',
       'permitir siempre', 'toujours autoriser', 'immer zulassen', 'immer erlauben',
     ],
     allow: [
-      '允许', '允许此操作', '同意', '允許', '允許此操作',
-      'allow', 'approve', 'accept',
+      '允许', '允许此操作', '同意', '确认', '运行工具', '允許', '允許此操作', '確認', '執行工具',
+      'allow', 'approve', 'accept', 'confirm', 'run tool',
       '許可', '承認', '허용', '승인',
       'permitir', 'aprobar', 'autoriser', 'accepter', 'zulassen', 'erlauben',
     ],
     once: [
       '允许一次', '仅此一次', '允許一次', '僅此一次',
-      'allow once', 'allow this time',
+      'allow once', 'allow this time', 'run once',
       '今回のみ許可', '1回のみ許可', '한 번만 허용',
       'permitir una vez', 'autoriser une fois', 'einmal zulassen',
     ],
     deny: [
-      '不允许', '拒绝', '禁止', '不允許', '拒絕',
-      'decline', "don't allow", 'don’t allow', 'block', 'deny', 'reject',
-      '許可しない', '拒否', '허용 안 함', '거부',
-      'no permitir', 'rechazar', 'denegar', 'ne pas autoriser', 'refuser', 'nicht zulassen', 'ablehnen',
+      '不允许', '拒绝', '禁止', '取消', '不允許', '拒絕',
+      'decline', "don't allow", 'don’t allow', 'block', 'deny', 'reject', 'cancel',
+      '許可しない', '拒否', 'キャンセル', '허용 안 함', '거부', '취소',
+      'no permitir', 'rechazar', 'denegar', 'cancelar', 'ne pas autoriser', 'refuser', 'annuler', 'nicht zulassen', 'ablehnen', 'abbrechen',
     ],
   };
 
-  const PERMISSION_CONTEXT_RE = /(要允许|要允許|允许\s*Gemini|允許\s*Gemini|权限|權限|permission|allow\s+gemini|let\s+gemini|gemini\s+use|wants\s+to\s+use|run\s+tool|tool:|edit project|webcodex|是否允许|是否允許|请求访问|請求存取|権限|許可しますか|권한|허용하시겠습니까|permiso|autorisation|berechtigung)/i;
+  const GENERIC_MODAL_BUTTON_RE = /^(confirm|cancel|确认|確認|取消|キャンセル|취소|cancelar|annuler|abbrechen)$/i;
+
+  const PERMISSION_CONTEXT_RE = /(要允许|要允許|允许\s*(?:Gemini|ChatGPT|Claude)|允許\s*(?:Gemini|ChatGPT|Claude)|权限|權限|permission|allow\s+(?:gemini|chatgpt|claude|assistant)|let\s+(?:gemini|chatgpt|claude)|(?:gemini|chatgpt|claude)\s+use|wants\s+to\s+(?:use|run|call|execute)|run\s+tool|call\s+tool|execute\s+tool|use\s+tool|tool\s+call|tool:|mcp|connector|external\s+tool|action\s+confirmation|edit\s*project|webcodex|work_on_project|edit_project_files|read_project_files|search_project|list_project|run_shell|write_file|edit_file|read_file|list_dir|search_files|run_command|desktop-commander|filesystem|是否允许|是否允許|请求访问|請求存取|调用工具|調用工具|执行工具|執行工具|运行工具|连接器|連接器|外部工具|権限|許可しますか|권한|허용하시겠습니까|permiso|autorisation|berechtigung)/i;
 
   const DEEP_RESEARCH_START_RE = /^(start\s+research|begin\s+research|run\s+research|confirm\s+plan|approve\s+plan|开始研究|開始研究|启动研究|啟動研究|确认研究方案|確認研究方案|开始深度研究|開始深度研究|リサーチを開始|調査を開始|리サーチ開始|리서치\s*시작|연구\s*시작|iniciar\s+investigación|comenzar\s+investigación|démarrer\s+la\s+recherche|lancer\s+la\s+recherche|recherche\s+starten)$/i;
 
@@ -603,7 +607,34 @@
         if (texts.some((t) => t === l)) return option;
       }
     }
+    for (const t of texts) {
+      if (t.length > 80) continue;
+      if (/^(always\s+allow\b|allow\s+always\b|allow\s+for\s+this\s+(?:chat|conversation|session)\b|始终允许|总是允许|始終允許|總是允許)/i.test(t)) {
+        return 'always';
+      }
+      if (/^(allow\s+once\b|allow\s+this\s+time\b|run\s+once\b|允许一次|仅此一次|允許一次|僅此一次)/i.test(t)) {
+        return 'once';
+      }
+      if (/^(don['’]t\s+allow\b|do\s+not\s+allow\b|不允许|不允許)/i.test(t)) {
+        return 'deny';
+      }
+      if (/^(allow\s+@?[a-z0-9_.-]+|允许\s*@?[a-z0-9_.-]+|允許\s*@?[a-z0-9_.-]+)$/i.test(t)) {
+        return 'allow';
+      }
+    }
     return null;
+  }
+
+  function hasOnlyGenericModalPair(root) {
+    const matchedLabels = [];
+    for (const b of Array.from(root.querySelectorAll('button, [role="button"]'))) {
+      if (!isVisible(b)) continue;
+      const o = permissionOptionOf(b);
+      if (!o) continue;
+      const { aria, text } = accessibleTextOf(b);
+      matchedLabels.push(text || aria);
+    }
+    return matchedLabels.length > 0 && matchedLabels.some((lbl) => GENERIC_MODAL_BUTTON_RE.test(lbl));
   }
 
   function optionKindsWithin(root) {
@@ -622,7 +653,7 @@
     let ctx = btn.parentElement;
     for (let depth = 0; depth < 16 && ctx && ctx !== document.documentElement; depth++, ctx = ctx.parentElement) {
       if (optionKindsWithin(ctx).size < 2) continue;
-      if (!bar) bar = ctx;
+      if (!bar && !hasOnlyGenericModalPair(ctx)) bar = ctx;
       const txt = normText(ctx.innerText || '');
       if (txt.length >= 12 && txt.length <= 3000 && PERMISSION_CONTEXT_RE.test(txt)) {
         best = ctx;
@@ -712,6 +743,7 @@
       const pending = list.filter((c) => !isDisabled(c.btn));
       let target = pending.filter((c) => c.option === 'always');
       if (!target.length) target = pending.filter((c) => c.option === 'allow');
+      if (!target.length) target = pending.filter((c) => c.option === 'once');
       if (target.length > 1) return null;
       if (target.length === 1) targets.push({ ...target[0], kind: 'permission' });
     }
@@ -830,6 +862,8 @@
       '[data-test-id*="tool-running" i]',
       '[data-testid*="tool-running" i]',
       '[class*="tool-calling" i]',
+      '[data-testid*="mcp-running" i]',
+      '[class*="mcp-tool-running" i]',
       'code-execution-progress',
     ].join(', ');
     try {

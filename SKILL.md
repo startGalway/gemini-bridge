@@ -6,7 +6,7 @@ description: >-
 
 # Gemini Bridge (v0.5.1)
 
-Zero-dependency, 100% self-contained local bridge that turns real logged-in **Gemini** (`gemini.google.com`), **ChatGPT** (`chatgpt.com`), **Claude** (`claude.ai`), **DeepSeek** (`chat.deepseek.com`), **Kimi** (`kimi.com` / `kimi.moonshot.cn`), and **Grok** (`grok.com`) browser tabs into autonomous async subagents/workers exposed over **Local Stdio MCP** (`mcp/server.mjs`, 6 tools with lazy relay autostart & live progress notifications), **OpenAI & Anthropic Local `/v1` Gateway** (`relay/gateway.mjs`), **HTTP + Local Web Console** (`http://127.0.0.1:8765/`), and **Unified CLI** (`npx gemini-bridge` / `scripts/cli.mjs` & `agent/ask.mjs`) — paired with a **Relay-Native Git Worktree Manager** (`relay/worktree.mjs`) and a **Built-in Streamable HTTP Workspace MCP Server** (`remote-mcp/server.mjs` + `remote-mcp/oauth.mjs`) with OAuth 2.0 PKCE, Public Tunnel Owner Token verification, Read-Only safety mode, Multi-Project Inventory, Managed Cloudflare Tunnel, and a Live Audit Log & Diff Viewer. No cookies are extracted and no undocumented web APIs are called.
+Zero-dependency, 100% self-contained local bridge that turns real logged-in **Gemini** (`gemini.google.com`), **ChatGPT** (`chatgpt.com`), **Claude** (`claude.ai`), **DeepSeek** (`chat.deepseek.com`), **Kimi** (`kimi.com` / `kimi.moonshot.cn`), and **Grok** (`grok.com`) browser tabs into autonomous async subagents/workers exposed over **Local Stdio MCP** (`mcp/server.mjs`, 6 tools with lazy relay autostart & live progress notifications), **OpenAI & Anthropic Local `/v1` Gateway** (`relay/gateway.mjs`), **HTTP + Local Web Console** (`http://127.0.0.1:8765/`), and **Unified CLI** (`npx gemini-bridge` / `scripts/cli.mjs` & `agent/ask.mjs`) — paired with a **Relay-Native Git Worktree Manager** (`relay/worktree.mjs`) and a **Pluggable / Hybrid Web-to-Local Workspace MCP Architecture** supporting BOTH **1-click reuse of third-party external MCP connectors** (such as `@webcodex`, `@filesystem`, `@desktop-commander`) AND `gemini-bridge`'s **Built-in Streamable HTTP Workspace MCP Server** (`remote-mcp/server.mjs` + `remote-mcp/oauth.mjs`) with OAuth 2.0 PKCE, Public Tunnel Owner Token verification, Read-Only safety mode, Multi-Project Inventory, Managed Cloudflare Tunnel, and a Live Audit Log & Diff Viewer. No cookies are extracted and no undocumented web APIs are called.
 
 ---
 
@@ -39,7 +39,7 @@ When a user says **"deploy/install/set up gemini-bridge"** (or before first use 
    # Or via npx / unified CLI:
    npx gemini-bridge setup --json
    ```
-   - Optional flags: `--workspace <dir>`, `--prefix @workspace`, `--agent auto|antigravity|cursor|claude|codex|all|none`, `--port 8765`, `--daemon` (install OS login service via `systemd --user` / `launchd` / Windows startup), `--generate-token`.
+   - Optional flags: `--workspace <dir>`, `--connector <@webcodex|builtin|none>`, `--prefix-scope <coding|always>`, `--prefix @workspace`, `--agent auto|antigravity|cursor|claude|codex|all|none`, `--port 8765`, `--daemon` (install OS login service via `systemd --user` / `launchd` / Windows startup), `--generate-token`. `setup.mjs` also safely reports `detectedExternalMcps` (server names only, zero secrets).
    - **Automatic port discovery (`extension/relay-defaults.json`)**: If port `8765` is busy, `setup.mjs` picks a free port, updates `extension/relay-defaults.json`, starts `relay/server.mjs`, merges `gemini-bridge-worker` into MCP configs, and installs `SKILL.md`. The MV3 extension reads `extension/relay-defaults.json` automatically with zero manual popup editing.
    - **Optional host slash-commands & lightweight subagents**: Run `node <dir>/scripts/cli.mjs plugin install` (`npx gemini-bridge plugin install`) to install `/gb`, `/gb-gemini`, `/gb-chatgpt`, `/gb-research` skills/commands for Antigravity and Claude Code (including Claude Code's `haiku` forwarder `~/.claude/agents/gb-worker.md`).
 2. **If `extensionConnected` is `false` (connect browser session)**:
@@ -63,10 +63,17 @@ When a user says **"deploy/install/set up gemini-bridge"** (or before first use 
 
 ---
 
-## 2. Built-in Streamable HTTP Workspace MCP & Security Hardening
+## 2. Dual-Mode Pluggable Workspace MCP Architecture & Security Hardening
 
-- **7 Workspace Tools (`remote-mcp/tools.mjs`)**: `list_dir`, `search_files`, `read_file`, `write_file`, `edit_file`, `run_command`, and `list_projects`.
-- **Dynamic Git Worktree Sandbox Lock (Top Priority)**: When a task is `running` with a `worktree`, all file and shell tools are strictly locked inside that worktree (`PATH_OUTSIDE_WORKSPACE` on any escape attempt).
+`gemini-bridge` lets users choose between **reusing any external Web-to-Local MCP connector** they already have connected in their web AI chat OR using **Gemini Bridge's Built-in Workspace MCP** (`workspaceMcpMode`: `"external" | "builtin" | "none"`, `prefixScope`: `"coding" | "always"`):
+
+- **Option A — Reuse External Web-to-Local MCP (e.g. `@webcodex`, `@filesystem`, `@desktop-commander`)**:
+  - **Zero extra tunnel needed**: If the user already mounted `@webcodex` (or another Web-to-Local MCP) in Gemini/ChatGPT/Claude, set `connector: "@webcodex"` per task (`gemini_worker_submit`) or configure globally via `POST /config` (`{ "workspaceMcpMode": "external", "externalConnector": "@webcodex", "prefixScope": "coding" }`) or `setup.mjs --connector @webcodex --prefix-scope coding`.
+  - **Auto-Discovery (`GET /connectors/detect`)**: Safely scans `~/.gemini/config/mcp_config.json`, `~/.cursor/mcp.json`, and `~/.claude.json` for server names and loopback endpoints + live reachability (never reading or exposing tokens, `Authorization` headers, or `env` values).
+  - **Smart `prefixScope: "coding"` & Sandbox-Safe Inline JSON Contract**: Pure Q&A and research tasks stay 100% clean (no `@webcodex` prefix). Coding tasks (`worktree`, `createWorktree: true`, `projectDir`, `codingTask: true`, or `requireResultFile: true`) automatically prepend `@webcodex` and use an external-sandbox-safe `[Worker Execution Contract]` targeting `worktree || projectDir` that asks for an inline fenced ```` ```json ```` summary before `<<TASK_DONE>>` (parsed automatically into `task.resultJson` without writing outside the project sandbox!). Both `connector` and `projectDir` persist on the worker so `gemini_worker_followup` reuses them automatically.
+- **Option B — Built-in Streamable HTTP Workspace MCP (`remote-mcp/server.mjs` on port `8766`)**:
+  - **7 Workspace Tools (`remote-mcp/tools.mjs`)**: `list_dir`, `search_files`, `read_file`, `write_file`, `edit_file`, `run_command`, and `list_projects`.
+  - **Dynamic Git Worktree Sandbox Lock (Top Priority)**: When a task is `running` with a `worktree`, all file and shell tools are strictly locked inside that worktree (`PATH_OUTSIDE_WORKSPACE` on any escape attempt).
 - **Zero-Trust Security (`v0.5.1`)**:
   - **Loopback Relay CSRF & WS Guard**: `relay/server.mjs` enforces strict `Origin`, `Sec-Fetch-Site`, and `Content-Type: application/json` checks (`403 FORBIDDEN_ORIGIN` / `415 INVALID_CONTENT_TYPE`) plus `/ws` upgrade `Origin` validation so malicious websites cannot hijack `127.0.0.1`.
   - **Public Tunnel OAuth Owner Proof & `/health` Scrubbing**: Approving `/oauth/authorize` over any proxied/tunnel request requires constant-time verification of the **Workspace Owner Token** (`403 OWNER_TOKEN_REQUIRED`), and unauthenticated proxied `GET /health` omits `activeWorkspace` / `activeWorktree` host paths.
@@ -75,7 +82,21 @@ When a user says **"deploy/install/set up gemini-bridge"** (or before first use 
 
 ## 3. Subagent / Worker Workflows
 
-### A. Autonomous Coding Worker (Relay-Managed Git Worktree + Failover + Event Callback)
+### A1. Autonomous Coding Worker — Option A: Reuse External MCP (`@webcodex` + `projectDir` or `createWorktree`)
+
+```json
+{
+  "prompt": "Implement feature X and run the test suite.",
+  "provider": "gemini",
+  "connector": "@webcodex",
+  "projectDir": "/path/to/project"
+}
+```
+- Or combine `"connector": "@webcodex"` with `"repo": "/path/to/repo", "createWorktree": true` for git worktree isolation!
+- `extension/content.js` automatically approves `@webcodex` / external MCP tool permission prompts (`work_on_project`, `edit_project_files`, `run_shell`, etc.) when `autoAllow` is active.
+- Follow up via `gemini_worker_followup` (`{ "workerId": "<workerId>", "prompt": "Add edge-case tests." }`) — automatically reuses the worker's bound `@webcodex` connector, `projectDir` / `worktree`, and web chat session!
+
+### A2. Autonomous Coding Worker — Option B: Built-in Workspace MCP (Relay-Managed Git Worktree + Failover)
 
 1. **Submit and await completion in ONE call (`wait: true` default)**:
    ```json
@@ -87,6 +108,7 @@ When a user says **"deploy/install/set up gemini-bridge"** (or before first use 
      "thinkingLevel": "high",
      "repo": "/path/to/repo",
      "createWorktree": true,
+     "connector": "builtin",
      "promptPrefix": "@workspace"
    }
    ```
@@ -107,29 +129,30 @@ When a user says **"deploy/install/set up gemini-bridge"** (or before first use 
 ## 4. MCP Tools, `/v1` Gateway & CLI Reference
 
 ### Local Stdio MCP Tools (`<dir>/mcp/server.mjs` — 6 Tools, Lazy Relay Autostart)
-- `gemini_worker_submit`: `prompt`, `wait` (default `true`), `provider` (`"gemini"|"chatgpt"|"claude"|"deepseek"|"kimi"|"grok"`), `fallbackProviders`, `model`, `thinkingLevel` (`"low"|"medium"|"high"|"auto"`), `mode` (`"default"|"deep_research"|"canvas"|"web_search"`), `requireResultFile`, `attachments`, `promptPrefix`, `createWorktree`, `repo`, `worktree`, `branch`, `workerId`, `newChat`, `timeoutMs`, `doneMarker`.
+- `gemini_worker_submit`: `prompt`, `wait` (default `true`), `provider` (`"gemini"|"chatgpt"|"claude"|"deepseek"|"kimi"|"grok"`), `fallbackProviders`, `model`, `thinkingLevel` (`"low"|"medium"|"high"|"auto"`), `mode` (`"default"|"deep_research"|"canvas"|"web_search"`), `connector` (`"@webcodex"|"builtin"|"none"`), `projectDir`, `codingTask`, `requireResultFile`, `attachments`, `promptPrefix`, `createWorktree`, `repo`, `worktree`, `branch`, `workerId`, `newChat`, `timeoutMs`, `doneMarker`.
 - `gemini_worker_wait`: Event-driven wait (`taskId`, `timeoutMs`) with live MCP `notifications/progress`.
-- `gemini_worker_status`: Non-blocking snapshot (`status`, `progress`, `provider`, `activeModel`, `activeThinkingLevel`, `mode`, `failoverHistory`, `text`, `resultJson`, `citations`, `artifacts`, `images`, `interactiveCard`, `uploadedAttachments`, `geminiUrl`, `doneMarkerSeen`, `autoAllowed`, `error`).
-- `gemini_worker_followup`: Follow up on `workerId` (default `wait: true`; supports `model`, `thinkingLevel`, `mode`, `requireResultFile`, `attachments`, `promptPrefix`, `timeoutMs`).
+- `gemini_worker_status`: Non-blocking snapshot (`status`, `progress`, `provider`, `connector`, `connectorMode`, `projectDir`, `activeModel`, `activeThinkingLevel`, `mode`, `failoverHistory`, `text`, `resultJson`, `citations`, `artifacts`, `images`, `interactiveCard`, `uploadedAttachments`, `geminiUrl`, `doneMarkerSeen`, `autoAllowed`, `error`).
+- `gemini_worker_followup`: Follow up on `workerId` (default `wait: true`; automatically inherits worker `connector` & `projectDir`; supports `connector`, `projectDir`, `codingTask`, `model`, `thinkingLevel`, `mode`, `requireResultFile`, `attachments`, `promptPrefix`, `timeoutMs`).
 - `gemini_worker_list`: List workers and recent tasks.
 - `gemini_worker_cancel`: Cancel a queued `taskId`.
 
-### Relay Worktree & Local `/v1` Gateway Endpoints (`http://127.0.0.1:8765`)
+### Relay Connector, Worktree & Local `/v1` Gateway Endpoints (`http://127.0.0.1:8765`)
+- Connectors & Config: `GET /connectors/detect`, `GET /config`, `POST /config` (`workspaceMcpMode`, `externalConnector`, `externalConnectorUrl`, `prefixScope`)
 - Worktrees: `GET /worktrees`, `GET /worktrees/:id/diff`, `POST /worktrees/:id/merge`, `DELETE /worktrees/:id`
 - Task Stream: `GET /tasks/:id/wait`, `GET /tasks/:id/stream` (SSE `event: progress` & `event: done`)
 - Local `/v1` IDE Gateway: `GET /v1/models`, `POST /v1/chat/completions` (JSON + SSE), `POST /v1/messages` (JSON + SSE with `thinking` blocks), `POST /v1/messages/count_tokens`
 
 ### Unified CLI Commands
 ```bash
-npx gemini-bridge setup [--workspace <dir>] [--prefix @workspace] [--daemon] [--json]
+npx gemini-bridge setup [--workspace <dir>] [--connector <@webcodex|builtin|none>] [--prefix-scope <coding|always>] [--prefix @workspace] [--daemon] [--json]
 npx gemini-bridge plugin <install|uninstall|status> [--target-home <dir>] [--json]
 npx gemini-bridge daemon <install|uninstall|status>
 npx gemini-bridge launch-browser [--provider gemini|chatgpt|claude|deepseek|kimi|grok] [--profile-dir <dir>] [--dry-run]
 npx gemini-bridge pack-extension [--out <zipPath>]
 
-node <dir>/agent/ask.mjs --submit [--wait] [--stream] [--provider gemini|chatgpt|claude|deepseek|kimi|grok] [--fallback chatgpt,claude] [--mode default|deep_research|canvas|web_search] [--model Neon] [--thinking-level high] [--prefix @workspace] [--file <path>] [--worktree <path>] "Task"
+node <dir>/agent/ask.mjs --submit [--wait] [--stream] [--connector @webcodex|builtin|none] [--project-dir <dir>] [--coding] [--provider gemini|chatgpt|claude|deepseek|kimi|grok] [--fallback chatgpt,claude] [--mode default|deep_research|canvas|web_search] [--model Neon] [--thinking-level high] [--prefix @workspace] [--file <path>] [--worktree <path>] "Task"
 node <dir>/agent/ask.mjs --task <taskId> [--wait] [--stream] --json
-node <dir>/agent/ask.mjs --followup <workerId> [--wait] [--stream] [--mode <mode>] [--model <name>] [--thinking-level <level>] "Revision"
+node <dir>/agent/ask.mjs --followup <workerId> [--wait] [--stream] [--connector <val>] [--coding] [--mode <mode>] [--model <name>] [--thinking-level <level>] "Revision"
 node <dir>/agent/ask.mjs --worktrees
 node <dir>/agent/ask.mjs --workers
 node <dir>/agent/ask.mjs --status

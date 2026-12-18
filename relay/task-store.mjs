@@ -63,8 +63,76 @@ export function isTerminalStatus(status) {
   return status === 'done' || status === 'failed' || status === 'blocked' || status === 'cancelled';
 }
 
-export function buildWrappedPrompt({ prompt, worktree, branch, resultFile, doneMarker, promptPrefix, requireResultFile }) {
+export function normalizeConnectorMention(raw) {
+  if (raw == null) return '';
+  const s = String(raw).trim();
+  if (!s || s === '@') return '';
+  return s.startsWith('@') ? s : '@' + s;
+}
+
+export function normalizeTaskConnector(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  const s = String(raw).trim();
+  if (!s) return undefined;
+  const lower = s.toLowerCase();
+  if (lower === 'default' || lower === 'auto') return undefined;
+  if (lower === 'none') return 'none';
+  if (lower === 'builtin') return 'builtin';
+  return normalizeConnectorMention(s);
+}
+
+export function normalizeDirectoryInput(raw) {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  if (path.isAbsolute(s) || /^[a-zA-Z]:[\\/]/.test(s)) {
+    return s;
+  }
+  return path.resolve(s);
+}
+
+export function buildWrappedPrompt({
+  prompt,
+  worktree,
+  projectDir,
+  branch,
+  resultFile,
+  doneMarker,
+  promptPrefix,
+  requireResultFile,
+  externalCodingContract = false,
+}) {
   const prefix = typeof promptPrefix === 'string' ? promptPrefix.trim() : '';
+
+  if (externalCodingContract) {
+    const targetWorkspace = worktree || projectDir || null;
+    const lines = [];
+    if (prefix) lines.push(prefix);
+    lines.push('[Worker Execution Contract]');
+    if (worktree) {
+      lines.push(`- Target worktree: ${worktree}`);
+    } else if (projectDir) {
+      lines.push(`- Target workspace: ${projectDir}`);
+    }
+    if (branch) lines.push(`- Target branch: ${branch}`);
+    if (prefix) {
+      lines.push(`- Use ${prefix} MCP tools to inspect/edit files and run commands in this workspace.`);
+    } else if (targetWorkspace) {
+      lines.push('- Use your connected workspace MCP tools to inspect/edit files and run commands in this workspace.');
+    }
+    lines.push('- Before finishing, output a fenced ```json summary block immediately before the completion marker:');
+    lines.push('  ```json');
+    lines.push('  { "status": "done"|"blocked"|"failed", "summary": "...", "filesChanged": [...], "testsRun": [...], "notes": "..." }');
+    lines.push('  ```');
+    if (doneMarker) {
+      lines.push(`- When all work and verification are complete, end your final reply with ${doneMarker} on its own line.`);
+    }
+    lines.push('');
+    lines.push(prompt);
+    return lines.join('\n');
+  }
+
   const needsContractFile = Boolean(worktree || requireResultFile);
 
   if (!needsContractFile) {
@@ -92,6 +160,47 @@ export function buildWrappedPrompt({ prompt, worktree, branch, resultFile, doneM
   lines.push('');
   lines.push(prompt);
   return lines.join('\n');
+}
+
+export function extractInlineResultJson(text, doneMarker = '<<TASK_DONE>>') {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  const marker = typeof doneMarker === 'string' ? doneMarker.trim() : '';
+  const regions = [];
+  if (marker) {
+    const lastIdx = text.lastIndexOf(marker);
+    if (lastIdx > 0) {
+      regions.push(text.slice(0, lastIdx));
+    }
+  }
+  regions.push(text);
+
+  for (const region of regions) {
+    const candidates = [];
+    const fenceRe = /(`{3,})(?:json|jsonc)?[ \t]*\r?\n([\s\S]*?)\r?\n?[ \t]*\1/gi;
+    let m;
+    while ((m = fenceRe.exec(region)) !== null) {
+      if (m[2] && m[2].trim()) candidates.push(m[2].trim());
+    }
+    const inlineFenceRe = /(`{3,})(?:json|jsonc)?[ \t]*(\{[\s\S]*?\})[ \t]*\1/gi;
+    while ((m = inlineFenceRe.exec(region)) !== null) {
+      if (m[2] && m[2].trim()) candidates.push(m[2].trim());
+    }
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      try {
+        const parsed = JSON.parse(candidates[i]);
+        if (
+          parsed &&
+          typeof parsed === 'object' &&
+          !Array.isArray(parsed) &&
+          typeof parsed.status === 'string' &&
+          typeof parsed.summary === 'string'
+        ) {
+          return parsed;
+        }
+      } catch (_) { /* continue searching earlier blocks */ }
+    }
+  }
+  return null;
 }
 
 export function readResultFileBestEffort(resultFile) {
@@ -192,6 +301,9 @@ export class TaskStore {
               mode: typeof w.mode === 'string' && w.mode.trim() ? w.mode.trim() : null,
               geminiUrl: typeof w.geminiUrl === 'string' ? w.geminiUrl : null,
               worktree: typeof w.worktree === 'string' ? w.worktree : null,
+              projectDir: typeof w.projectDir === 'string' && w.projectDir.trim() ? w.projectDir.trim() : null,
+              connector: typeof w.connector === 'string' && w.connector.trim() ? w.connector.trim() : null,
+              codingTask: typeof w.codingTask === 'boolean' ? w.codingTask : false,
               branch: typeof w.branch === 'string' ? w.branch : null,
               managedWorktreeId: typeof w.managedWorktreeId === 'string' ? w.managedWorktreeId : null,
               createdAt: Number(w.createdAt) || Date.now(),
@@ -223,6 +335,10 @@ export class TaskStore {
               prompt: typeof t.prompt === 'string' ? t.prompt : '',
               wrappedPrompt: typeof t.wrappedPrompt === 'string' ? t.wrappedPrompt : '',
               worktree: typeof t.worktree === 'string' ? t.worktree : null,
+              projectDir: typeof t.projectDir === 'string' && t.projectDir.trim() ? t.projectDir.trim() : null,
+              connector: typeof t.connector === 'string' && t.connector.trim() ? t.connector.trim() : null,
+              connectorMode: typeof t.connectorMode === 'string' && t.connectorMode.trim() ? t.connectorMode.trim() : 'builtin',
+              codingTask: typeof t.codingTask === 'boolean' ? t.codingTask : false,
               branch: typeof t.branch === 'string' ? t.branch : null,
               managedWorktreeId: typeof t.managedWorktreeId === 'string' ? t.managedWorktreeId : null,
               attachments: Array.isArray(t.attachments) ? t.attachments : [],
@@ -422,10 +538,18 @@ export class TaskStore {
   getTask(taskId, { refreshResult = false } = {}) {
     const task = this.tasks.get(taskId) || null;
     if (!task) return null;
-    if (refreshResult && task.resultFile) {
-      const parsed = readResultFileBestEffort(task.resultFile);
-      if (parsed !== null) {
-        task.resultJson = parsed;
+    if (refreshResult) {
+      if (task.resultFile) {
+        const parsed = readResultFileBestEffort(task.resultFile);
+        if (parsed !== null) {
+          task.resultJson = parsed;
+        }
+      }
+      if (task.resultJson === null && typeof task.text === 'string' && task.text) {
+        const inlineParsed = extractInlineResultJson(task.text, task.doneMarker);
+        if (inlineParsed !== null) {
+          task.resultJson = inlineParsed;
+        }
       }
     }
     return task;
@@ -622,6 +746,11 @@ export class TaskStore {
     thinkingLevel,
     mode,
     worktree,
+    projectDir,
+    repo,
+    createWorktree,
+    connector,
+    codingTask,
     branch,
     managedWorktreeId,
     doneMarker,
@@ -629,6 +758,7 @@ export class TaskStore {
     promptPrefix,
     attachments,
     requireResultFile,
+    relaySettings,
   }) {
     const now = Date.now();
     const taskId = generateTaskId();
@@ -652,6 +782,18 @@ export class TaskStore {
     const resolvedWorktree = worktree !== undefined
       ? (typeof worktree === 'string' && worktree.trim() ? worktree.trim() : null)
       : (worker ? worker.worktree : null);
+    const normalizedProjectDirInput = normalizeDirectoryInput(projectDir);
+    const resolvedProjectDir = normalizedProjectDirInput !== undefined
+      ? normalizedProjectDirInput
+      : (worker && worker.projectDir ? worker.projectDir : null);
+    const normalizedConnectorInput = normalizeTaskConnector(connector);
+    const resolvedConnector = normalizedConnectorInput !== undefined
+      ? normalizedConnectorInput
+      : (worker && worker.connector ? worker.connector : null);
+    const explicitCodingTask = typeof codingTask === 'boolean' ? codingTask : undefined;
+    const workerCodingFlag = explicitCodingTask !== undefined
+      ? explicitCodingTask
+      : Boolean(worker && worker.codingTask);
     const resolvedBranch = branch !== undefined
       ? (typeof branch === 'string' && branch.trim() ? branch.trim() : null)
       : (worker ? worker.branch : null);
@@ -668,6 +810,9 @@ export class TaskStore {
         mode: resolvedMode,
         geminiUrl: null,
         worktree: resolvedWorktree,
+        projectDir: resolvedProjectDir,
+        connector: resolvedConnector,
+        codingTask: Boolean(explicitCodingTask),
         branch: resolvedBranch,
         managedWorktreeId: resolvedManagedWtId,
         createdAt: now,
@@ -682,12 +827,72 @@ export class TaskStore {
       if (thinkingLevel !== undefined) worker.thinkingLevel = resolvedThinkingLevel;
       if (mode !== undefined) worker.mode = resolvedMode;
       if (worktree !== undefined) worker.worktree = resolvedWorktree;
+      if (normalizedProjectDirInput !== undefined) worker.projectDir = resolvedProjectDir;
+      if (normalizedConnectorInput !== undefined) worker.connector = resolvedConnector;
+      if (explicitCodingTask !== undefined) worker.codingTask = explicitCodingTask;
       if (branch !== undefined) worker.branch = resolvedBranch;
       if (managedWorktreeId !== undefined) worker.managedWorktreeId = resolvedManagedWtId;
       worker.lastTaskId = taskId;
       worker.taskIds.push(taskId);
       worker.updatedAt = now;
     }
+
+    const isCodingTask = Boolean(
+      resolvedWorktree ||
+      createWorktree === true ||
+      (typeof repo === 'string' && repo.trim()) ||
+      resolvedProjectDir ||
+      requireResultFile === true ||
+      workerCodingFlag === true
+    );
+
+    const cfg = (relaySettings && typeof relaySettings === 'object') ? relaySettings : (this.settings || {});
+    const cfgMode = (cfg.workspaceMcpMode === 'external' || cfg.workspaceMcpMode === 'none')
+      ? cfg.workspaceMcpMode
+      : 'builtin';
+    const cfgExtConnector = normalizeConnectorMention(cfg.externalConnector || '');
+    const cfgDefaultPrefix = typeof cfg.defaultPromptPrefix === 'string' ? cfg.defaultPromptPrefix.trim() : '';
+    const cfgPrefixScope = cfg.prefixScope === 'coding' ? 'coding' : 'always';
+
+    let resolvedConnectorMode;
+    if (resolvedConnector === 'none') {
+      resolvedConnectorMode = 'none';
+    } else if (resolvedConnector === 'builtin') {
+      resolvedConnectorMode = 'builtin';
+    } else if (typeof resolvedConnector === 'string' && resolvedConnector) {
+      resolvedConnectorMode = 'external';
+    } else {
+      resolvedConnectorMode = cfgMode;
+    }
+
+    let effectivePromptPrefix;
+    if (typeof promptPrefix === 'string') {
+      effectivePromptPrefix = promptPrefix.trim();
+    } else if (resolvedConnector !== null) {
+      if (resolvedConnector === 'none') {
+        effectivePromptPrefix = '';
+      } else if (resolvedConnector === 'builtin') {
+        effectivePromptPrefix = cfgDefaultPrefix;
+      } else {
+        effectivePromptPrefix = resolvedConnector;
+      }
+    } else {
+      const allowByScope = cfgPrefixScope === 'coding' ? isCodingTask : true;
+      if (!allowByScope || cfgMode === 'none') {
+        effectivePromptPrefix = '';
+      } else if (cfgMode === 'external') {
+        effectivePromptPrefix = cfgExtConnector || cfgDefaultPrefix;
+      } else {
+        effectivePromptPrefix = cfgDefaultPrefix;
+      }
+    }
+
+    const useExternalCodingContract = Boolean(
+      isCodingTask && (
+        resolvedConnectorMode === 'external' ||
+        (resolvedProjectDir && !resolvedWorktree)
+      )
+    );
 
     const resolvedDoneMarker = doneMarker === undefined ? '<<TASK_DONE>>' : String(doneMarker);
     const resolvedResultFile = (typeof resultFile === 'string' && resultFile.trim())
@@ -701,11 +906,13 @@ export class TaskStore {
     const wrappedPrompt = buildWrappedPrompt({
       prompt,
       worktree: resolvedWorktree,
+      projectDir: resolvedProjectDir,
       branch: resolvedBranch,
       resultFile: resolvedResultFile,
       doneMarker: resolvedDoneMarker,
-      promptPrefix,
+      promptPrefix: effectivePromptPrefix,
       requireResultFile: requireResultFile === true,
+      externalCodingContract: useExternalCodingContract,
     });
 
     const task = {
@@ -724,6 +931,10 @@ export class TaskStore {
       prompt,
       wrappedPrompt,
       worktree: resolvedWorktree,
+      projectDir: resolvedProjectDir,
+      connector: resolvedConnector,
+      connectorMode: resolvedConnectorMode,
+      codingTask: isCodingTask,
       branch: resolvedBranch,
       managedWorktreeId: resolvedManagedWtId,
       attachments: Array.isArray(attachments) ? attachments : [],
@@ -876,7 +1087,10 @@ export class TaskStore {
       }
     }
 
-    const parsedResult = readResultFileBestEffort(task.resultFile);
+    let parsedResult = readResultFileBestEffort(task.resultFile);
+    if (parsedResult === null && typeof task.text === 'string' && task.text) {
+      parsedResult = extractInlineResultJson(task.text, task.doneMarker);
+    }
     if (parsedResult !== null) {
       task.resultJson = parsedResult;
     }

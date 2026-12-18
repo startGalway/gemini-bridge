@@ -16,7 +16,7 @@
 
 [English](README.md) | **简体中文**
 
-**Gemini Bridge（`v0.5.1`）** 是一个零外部 npm 依赖、**100% 自闭环**的本地桥接与编排层：它把你浏览器中真实登录的 **Gemini**、**ChatGPT**、**Claude**、**DeepSeek**、**Kimi** 与 **Grok** 网页会话封装为标准的 **Local Stdio MCP Server**、**OpenAI / Anthropic 兼容 `/v1` 本地网关**、**HTTP/CLI 接口**与**本地 Web 管理控制台**，并内置**原生 Streamable HTTP Workspace MCP Server（支持 OAuth 2.0 PKCE）**、**中继原生 Git Worktree 生命周期管理器**、**托管 Cloudflare 隧道**与**多模态本地文件上传**（图片、PDF、音视频、代码包等），全程**不提取任何 Cookie、不调用非公开网页私有 API**。
+**Gemini Bridge（`v0.5.1`）** 是一个零外部 npm 依赖、**100% 自闭环**的本地桥接与编排层：它把你浏览器中真实登录的 **Gemini**、**ChatGPT**、**Claude**、**DeepSeek**、**Kimi** 与 **Grok** 网页会话封装为标准的 **Local Stdio MCP Server**、**OpenAI / Anthropic 兼容 `/v1` 本地网关**、**HTTP/CLI 接口**与**中英双语（`EN` / `中文`）本地 Web 管理控制台**，支持**可插拔网页→本地 MCP 双模式架构**（既可一键复用 **`@webcodex`** 等第三方外部连接器，也可使用**内置原生 Streamable HTTP Workspace MCP Server + OAuth 2.0 PKCE**）、**中继原生 Git Worktree 生命周期管理器**、**托管 Cloudflare 隧道**与**多模态本地文件上传**（图片、PDF、音视频、代码包等），全程**不提取任何 Cookie、不调用非公开网页私有 API**。
 
 ### v0.5.1 核心新特性
 
@@ -39,7 +39,10 @@
    - 内置本地 `/v1` 网关同时暴露 **OpenAI 兼容接口**（`GET /v1/models`、`POST /v1/chat/completions` JSON + SSE 流式）与 **Anthropic 兼容接口**（`POST /v1/messages` JSON + SSE 流式 `thinking` 块、`POST /v1/messages/count_tokens`），支持多轮对话自动复用同一浏览器标签页：
      - **多步自主改代码 / 跑测试**：使用 **Stdio Worker MCP + 内置 Workspace MCP（`createWorktree: true`）**；
      - **IDE `/model` 下拉框对话 / 深度推理 / 代码审查**：直接接入 **本地 `/v1` IDE 网关**（Cursor、Cline、Continue、Claude Code）。
-6. **零信任本地环回防劫持与公网隧道 OAuth Owner Token 安全加固**：
+6. **可插拔 / 混合网页→本地 MCP 模式（强兼容 `@webcodex` 等外部 MCP + 内置 `8766`）与中英双语（`EN` / `中文`）Web 控制台**：
+   - **三模可插拔网页→本地 MCP 架构**：支持在 **内置 Workspace MCP**（`builtin`，端口 `8766`）、**复用外部第三方 MCP 强兼容模式**（`external`，一键复用 **`@webcodex`**、`@filesystem`、`@desktop-commander` 等已有连接器；支持 `GET /connectors/detect` 安全自动发现本地 MCP 名称与存活状态、`prefixScope: "coding" | "always"` 智能仅在代码/文件任务注入 `@webcodex` 前缀以保持普通问答纯净，以及针对限制项目外写入的外部 MCP 自动解析内联 ```` ```json ```` 结果摘要为 `task.resultJson`）与 **纯网页对话模式**（`none`）之间自由切换。
+   - **内置 `EN` / `中文` 双语控制台即时切换**：顶部集成无刷新语言切换器（`#langSwitcher`），支持 `?lang=zh|en` 参数、`localStorage`（`gb_ui_lang`）持久化以及浏览器系统语言自动识别。
+7. **零信任本地环回防劫持与公网隧道 OAuth Owner Token 安全加固**：
    - 本地中继（`127.0.0.1`）强制校验 HTTP `Origin`、`Sec-Fetch-Site`、变更请求 `Content-Type: application/json`（拒绝跨站表单与 `text/plain` CSRF，返回 `403 FORBIDDEN_ORIGIN` / `415 INVALID_CONTENT_TYPE`）以及 `/ws` WebSocket 升级 `Origin`，即使未设置 `GB_TOKEN` 也能彻底阻断恶意网页跨站调用。
    - 当通过公网隧道/反向代理访问 `/oauth/authorize` 授权页时，强制要求输入并常量时间比对 **Workspace Owner Token**（否则拒绝签发授权码并返回 `403 OWNER_TOKEN_REQUIRED`），且未鉴权的公网代理 `GET /health` 自动擦除宿主机路径。
 
@@ -71,8 +74,9 @@
   │
   ▼  HTTP 127.0.0.1:8765（零信任 Origin / Sec-Fetch-Site / JSON Content-Type 防护）
 本地中继 + Web 控制台 + Worktree 管理器 + /v1 网关 (relay/server.mjs + worktree.mjs + gateway.mjs)
-  ├── 本地 Web 管理控制台 http://127.0.0.1:8765/ (relay/ui.html，零外部依赖)
+  ├── 本地 Web 管理控制台 http://127.0.0.1:8765/ (relay/ui.html，零外部依赖，内置 EN / 中文 双语切换)
   │     ├── 多浏览器会话池、6 大平台、模型/思考等级/模式选择与实时流式进度面板
+  │     ├── 网页→本地 MCP 连接模式面板（内置 8766 · 复用外部 @webcodex 强兼容模式 · 纯网页对话）
   │     ├── Git Worktrees 面板（彩色 Diff 预览、一键 Merge 合入与分支清理）
   │     ├── 多项目工作区清单、一键 Read-Only 只读开关与实时 MCP 审计 Diff 面板
   │     └── 托管 Cloudflare 隧道 & 本地 /v1 IDE 网关一键接入卡片
@@ -115,7 +119,7 @@ gemini-bridge/
 │   ├── task-store.mjs        # 持久化 Worker/Task/配置状态、容量上限清理与自适应 Prompt 契约
 │   ├── worktree.mjs          # 中继原生 Git Worktree 生命周期管理（创建、列表、Diff、Merge、删除）
 │   ├── gateway.mjs           # OpenAI (/v1/chat/completions, /v1/models) & Anthropic (/v1/messages) 网关
-│   ├── ui.html               # 零依赖本地 Web 管理控制台（挂载在 /）
+│   ├── ui.html               # 零依赖中英双语（EN / 中文）本地 Web 管理控制台（挂载在 /）
 │   └── ws.mjs                # 零依赖 RFC 6455 WebSocket 服务端
 ├── remote-mcp/
 │   ├── server.mjs            # Streamable HTTP Workspace MCP 服务端（默认 8766，含公网 /health 路径脱敏）
@@ -184,7 +188,7 @@ node scripts/setup.mjs --workspace /path/to/repo --prefix @workspace
 node relay/server.mjs
 ```
 - 若默认 `8765` 端口已被占用，`setup.mjs` 会自动选择空闲端口并更新 `extension/relay-defaults.json`，浏览器扩展会自动识别该端口。
-- 在浏览器打开输出提示的**本地 Web 管理控制台**（默认 **`http://127.0.0.1:8765/`**）。
+- 在浏览器打开输出提示的**本地 Web 管理控制台**（默认 **`http://127.0.0.1:8765/`**；自动根据浏览器语言识别中文/英文，支持顶部 **EN / 中文** 一键无刷新切换并自动持久化至 `localStorage`）。
 
 #### 第二步：加载浏览器扩展（或用 `launch-browser` 一键拉起）
 - 运行 `node scripts/cli.mjs launch-browser --provider gemini`，**或者**在主力浏览器手动加载一次：
@@ -203,9 +207,25 @@ node agent/ask.mjs --probe-models
 
 ---
 
-## 4. 内置 Workspace MCP 与本地 Web 控制台（全自闭环自主编码）
+## 4. 可插拔网页→本地 MCP（强兼容 `@webcodex` 等外部 MCP / 内置 Workspace MCP）与中英双语控制台
 
-Gemini Bridge 内置了完整的 **Streamable HTTP Workspace MCP Server**（`remote-mcp/server.mjs`），原生集成 **OAuth 2.0 PKCE**、**托管 Cloudflare 隧道**、**一键只读保护**、**多项目清单**与**实时审计 Diff 面板**：
+Gemini Bridge 提供**可插拔 / 混合网页→本地 MCP 架构**，可在**中英双语（`EN` / `中文`）本地 Web 管理控制台**（`http://127.0.0.1:8765/`，支持浏览器语言自动检测与 `localStorage` 记忆）、`scripts/setup.mjs` 或单次任务参数中自由选择：
+
+### 模式 A：一键复用已有第三方外部 MCP 连接器（如 `@webcodex`、`@filesystem`、`@desktop-commander`）
+
+如果你已经在 Gemini / ChatGPT / Claude 网页端配置过 **`@webcodex`** 等第三方本地代码连接器，无需重复开隧道，可直接**一键无缝复用**：
+
+1. 在 Web 控制台（`http://127.0.0.1:8765/`）的 **网页→本地 MCP 连接模式** 面板切换到 **复用外部 MCP（如 `@webcodex`）**——可直接点击 `GET /connectors/detect` 自动扫描出的本地 MCP 标签（仅安全扫描服务名与本地端口存活状态，绝不读取任何密钥），并将**连接器前缀注入范围**设为 **仅代码与文件任务自动加前缀（`coding`）** 或 **所有任务均加前缀（`always`）**；也可通过命令行一键配置：
+   ```bash
+   node scripts/setup.mjs --connector @webcodex --prefix-scope coding
+   ```
+2. 提交编码任务时指定目标项目目录或 Worktree（`connector: "@webcodex"`、`projectDir: "/path/to/repo"`、`codingTask: true`，或 CLI `--connector @webcodex --project-dir /path/to/repo --coding`）：
+   - 在 `prefixScope: "coding"` 模式下，普通问答与 Deep Research 调研保持 100% 纯净无前缀，仅在代码/文件任务上自动注入 `@webcodex` 并切换为**外部沙箱兼容执行契约**（自动从回复末尾的内联 ```` ```json ```` 代码块提取结构化 `task.resultJson`，无需向项目目录外的 `.gemini-bridge/results/` 写文件）。
+   - 浏览器扩展的 `autoAllow` 引擎同样会自动放行 `webcodex` 等外部 MCP 工具调用确认卡片。
+
+### 模式 B：使用开箱即用的内置 Streamable HTTP Workspace MCP（`remote-mcp/server.mjs`，端口 `8766`）
+
+若你希望零外部组件开箱即用，Gemini Bridge 内置了完整的 **Streamable HTTP Workspace MCP Server**（`remote-mcp/server.mjs`），原生集成 **OAuth 2.0 PKCE**、**托管 Cloudflare 隧道**、**一键只读保护**、**多项目清单**与**实时审计 Diff 面板**：
 
 1. **打开本地 Web 管理控制台**（`http://127.0.0.1:8765/`），设置默认 **Workspace Root** 或在 **Project Inventory** 登记多个本地仓库。
 2. **一键启动 Workspace MCP**（默认监听 `http://127.0.0.1:8766`；静态令牌持久化于 `.gemini-bridge/remote-mcp.json`，OAuth 状态持久化于 `.gemini-bridge/oauth.json`）。

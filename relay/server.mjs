@@ -8,11 +8,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { MiniWebSocket, acceptKey } from './ws.mjs';
-import { TaskStore, STATE_DIR, ROOT, AUDIT_LOG_FILE } from './task-store.mjs';
+import {
+  TaskStore,
+  STATE_DIR,
+  ROOT,
+  AUDIT_LOG_FILE,
+  isValidHttpUrl,
+  normalizeConnectorMention,
+} from './task-store.mjs';
 import { TunnelManager, normalizePublicUrl } from './tunnel.mjs';
 import {
   createManagedWorktree,
@@ -36,6 +45,9 @@ const MAX_ATTACHMENTS = Math.max(1, Number(process.env.GB_MAX_ATTACHMENTS || 10)
 const MAX_FILE_BYTES = Math.max(1, Number(process.env.GB_MAX_FILE_MB || 20)) * 1024 * 1024;
 const SUPPORTED_PROVIDERS = ['gemini', 'chatgpt', 'claude', 'deepseek', 'kimi', 'grok'];
 const SUPPORTED_MODES = ['default', 'deep_research', 'canvas', 'web_search'];
+const SUPPORTED_WORKSPACE_MCP_MODES = ['builtin', 'external', 'none'];
+const SUPPORTED_PREFIX_SCOPES = ['always', 'coding'];
+const CONNECTOR_PRESETS = ['@webcodex', '@workspace', '@filesystem', '@desktop-commander', '@github'];
 const FAILOVER_ERROR_CODES = new Set([
   'RATE_LIMITED',
   'MODEL_CAP_REACHED',
@@ -361,16 +373,58 @@ function initSettings() {
   const envRemoteReadOnly = (process.env.GB_REMOTE_READONLY !== undefined && String(process.env.GB_REMOTE_READONLY).trim() !== '')
     ? String(process.env.GB_REMOTE_READONLY).trim() === '1'
     : undefined;
+  const rawEnvMcpMode = process.env.GB_WORKSPACE_MCP_MODE !== undefined
+    ? String(process.env.GB_WORKSPACE_MCP_MODE).trim().toLowerCase()
+    : undefined;
+  const envMcpMode = rawEnvMcpMode && SUPPORTED_WORKSPACE_MCP_MODES.includes(rawEnvMcpMode)
+    ? rawEnvMcpMode
+    : undefined;
+  const envExtConnector = process.env.GB_EXTERNAL_CONNECTOR !== undefined
+    ? normalizeConnectorMention(process.env.GB_EXTERNAL_CONNECTOR)
+    : undefined;
+  const rawEnvExtUrl = process.env.GB_EXTERNAL_CONNECTOR_URL !== undefined
+    ? String(process.env.GB_EXTERNAL_CONNECTOR_URL).trim()
+    : undefined;
+  const envExtConnectorUrl = rawEnvExtUrl !== undefined
+    ? (rawEnvExtUrl && isValidHttpUrl(rawEnvExtUrl) ? rawEnvExtUrl : '')
+    : undefined;
+  const rawEnvPrefixScope = process.env.GB_PREFIX_SCOPE !== undefined
+    ? String(process.env.GB_PREFIX_SCOPE).trim().toLowerCase()
+    : undefined;
+  const envPrefixScope = rawEnvPrefixScope && SUPPORTED_PREFIX_SCOPES.includes(rawEnvPrefixScope)
+    ? rawEnvPrefixScope
+    : undefined;
 
   const pMin = Number(persisted.minIntervalMs);
   const pJitter = Number(persisted.jitterMs);
   const pDaily = Number(persisted.dailyLimit);
   const pPort = Number(persisted.remoteMcpPort);
+  const pMcpMode = typeof persisted.workspaceMcpMode === 'string'
+    ? persisted.workspaceMcpMode.trim().toLowerCase()
+    : '';
+  const pExtUrl = typeof persisted.externalConnectorUrl === 'string'
+    ? persisted.externalConnectorUrl.trim()
+    : '';
+  const pPrefixScope = typeof persisted.prefixScope === 'string'
+    ? persisted.prefixScope.trim().toLowerCase()
+    : '';
 
   return {
     defaultPromptPrefix: envPrefix !== undefined
       ? envPrefix
       : (typeof persisted.defaultPromptPrefix === 'string' ? persisted.defaultPromptPrefix.trim() : ''),
+    workspaceMcpMode: envMcpMode !== undefined
+      ? envMcpMode
+      : (SUPPORTED_WORKSPACE_MCP_MODES.includes(pMcpMode) ? pMcpMode : 'builtin'),
+    externalConnector: envExtConnector !== undefined
+      ? envExtConnector
+      : normalizeConnectorMention(typeof persisted.externalConnector === 'string' ? persisted.externalConnector : ''),
+    externalConnectorUrl: envExtConnectorUrl !== undefined
+      ? envExtConnectorUrl
+      : (pExtUrl && isValidHttpUrl(pExtUrl) ? pExtUrl : ''),
+    prefixScope: envPrefixScope !== undefined
+      ? envPrefixScope
+      : (SUPPORTED_PREFIX_SCOPES.includes(pPrefixScope) ? pPrefixScope : 'always'),
     minIntervalMs: envMin !== undefined
       ? Math.max(0, Math.round(envMin))
       : (persisted.minIntervalMs !== undefined && Number.isFinite(pMin) && pMin >= 0 ? Math.round(pMin) : 15000),
@@ -402,13 +456,22 @@ function initSettings() {
 }
 
 const settings = initSettings();
-if (process.env.GB_REMOTE_READONLY !== undefined && String(process.env.GB_REMOTE_READONLY).trim() !== '') {
+if (
+  (process.env.GB_REMOTE_READONLY !== undefined && String(process.env.GB_REMOTE_READONLY).trim() !== '') ||
+  (process.env.GB_WORKSPACE_MCP_MODE !== undefined && String(process.env.GB_WORKSPACE_MCP_MODE).trim() !== '') ||
+  process.env.GB_EXTERNAL_CONNECTOR !== undefined ||
+  (process.env.GB_PREFIX_SCOPE !== undefined && String(process.env.GB_PREFIX_SCOPE).trim() !== '')
+) {
   taskStore.updateSettings(settings);
 }
 
 function publicSettings() {
   return {
     defaultPromptPrefix: settings.defaultPromptPrefix,
+    workspaceMcpMode: settings.workspaceMcpMode,
+    externalConnector: settings.externalConnector || '',
+    externalConnectorUrl: settings.externalConnectorUrl || '',
+    prefixScope: settings.prefixScope,
     minIntervalMs: settings.minIntervalMs,
     jitterMs: settings.jitterMs,
     dailyLimit: settings.dailyLimit,
@@ -454,6 +517,54 @@ function applyConfigPatch(body) {
       return { ok: false, error: { code: 'INVALID_CONFIG', message: 'defaultPromptPrefix 长度不能超过 2000 字符' } };
     }
     next.defaultPromptPrefix = s;
+  }
+
+  if ('workspaceMcpMode' in body) {
+    if (typeof body.workspaceMcpMode !== 'string') {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'workspaceMcpMode 必须是 builtin / external / none' } };
+    }
+    const mode = body.workspaceMcpMode.trim().toLowerCase();
+    if (!SUPPORTED_WORKSPACE_MCP_MODES.includes(mode)) {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'workspaceMcpMode 必须是 builtin / external / none' } };
+    }
+    next.workspaceMcpMode = mode;
+  }
+
+  if ('externalConnector' in body) {
+    if (body.externalConnector !== null && typeof body.externalConnector !== 'string') {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'externalConnector 必须是字符串' } };
+    }
+    const raw = body.externalConnector == null ? '' : body.externalConnector.trim();
+    if (raw.length > 200 || /[\r\n\0]/.test(raw)) {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'externalConnector 长度不能超过 200 字符且不能包含换行或控制字符' } };
+    }
+    next.externalConnector = normalizeConnectorMention(raw);
+  }
+
+  if ('externalConnectorUrl' in body) {
+    if (body.externalConnectorUrl !== null && typeof body.externalConnectorUrl !== 'string') {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'externalConnectorUrl 必须是字符串' } };
+    }
+    const raw = body.externalConnectorUrl == null ? '' : body.externalConnectorUrl.trim();
+    if (raw) {
+      if (raw.length > 2000 || !isValidHttpUrl(raw)) {
+        return { ok: false, error: { code: 'INVALID_CONFIG', message: 'externalConnectorUrl 必须是合法的 http:// 或 https:// 地址' } };
+      }
+      next.externalConnectorUrl = raw;
+    } else {
+      next.externalConnectorUrl = '';
+    }
+  }
+
+  if ('prefixScope' in body) {
+    if (typeof body.prefixScope !== 'string') {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'prefixScope 必须是 always 或 coding' } };
+    }
+    const scope = body.prefixScope.trim().toLowerCase();
+    if (!SUPPORTED_PREFIX_SCOPES.includes(scope)) {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'prefixScope 必须是 always 或 coding' } };
+    }
+    next.prefixScope = scope;
   }
 
   if ('minIntervalMs' in body) {
@@ -547,6 +658,225 @@ function applyConfigPatch(body) {
   schedulePump(0);
 
   return { ok: true, data: publicSettings() };
+}
+
+// ---------------------------------------------------------------------------
+// Safe External MCP Connector Auto-Discovery (ZERO secret/token/env/header reads)
+// ---------------------------------------------------------------------------
+const SENSITIVE_ARG_FLAGS = new Set([
+  '-h', '--header', '--headers', '--token', '--api-key', '--apikey',
+  '--auth', '--authorization', '--secret', '--password', '-e', '--env',
+]);
+
+function sanitizeLoopbackEndpoint(rawCandidate) {
+  if (typeof rawCandidate !== 'string' || !rawCandidate.trim()) return null;
+  let candidate = rawCandidate.trim();
+  if (!/^https?:\/\//i.test(candidate)) {
+    const m = candidate.match(/https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?(?:\/[^\s"'?#]*)?/i);
+    if (!m) return null;
+    candidate = m[0];
+  }
+  try {
+    const u = new URL(candidate);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    const host = u.hostname.toLowerCase();
+    if (host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]' && host !== '::1') {
+      return null;
+    }
+    if (u.port) {
+      const p = Number(u.port);
+      if (!Number.isInteger(p) || p < 1 || p > 65535) return null;
+    }
+    u.username = '';
+    u.password = '';
+    u.search = '';
+    u.hash = '';
+
+    let rawSegs = (u.pathname || '/').split('/').filter(Boolean);
+    if (rawSegs[0] === 's' && rawSegs.length >= 2) {
+      rawSegs = rawSegs.slice(2);
+    }
+    const safeSegs = [];
+    for (const seg of rawSegs) {
+      if (/^[a-f0-9]{16,}$/i.test(seg) || /^[A-Za-z0-9_-]{24,}$/.test(seg)) {
+        continue;
+      }
+      safeSegs.push(seg);
+    }
+    const cleanPath = safeSegs.length ? ('/' + safeSegs.join('/')) : '/';
+    return u.origin + cleanPath;
+  } catch (_) {
+    return null;
+  }
+}
+
+function extractSafeLoopbackUrlFromServerEntry(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+  for (const field of ['url', 'serverUrl', 'httpUrl']) {
+    if (typeof entry[field] === 'string') {
+      const clean = sanitizeLoopbackEndpoint(entry[field]);
+      if (clean) return clean;
+    }
+  }
+  if (Array.isArray(entry.args)) {
+    let skipNext = false;
+    for (const arg of entry.args) {
+      if (typeof arg !== 'string') {
+        skipNext = false;
+        continue;
+      }
+      const trimmed = arg.trim();
+      if (skipNext) {
+        skipNext = false;
+        continue;
+      }
+      if (SENSITIVE_ARG_FLAGS.has(trimmed.toLowerCase())) {
+        skipNext = true;
+        continue;
+      }
+      if (/^--(?:header|token|api[-_]?key|auth|secret|password|env)=/i.test(trimmed)) {
+        continue;
+      }
+      const clean = sanitizeLoopbackEndpoint(trimmed);
+      if (clean) return clean;
+    }
+  }
+  return null;
+}
+
+function collectMcpServerMapsFromJson(parsed, source) {
+  const maps = [];
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return maps;
+  if (parsed.mcpServers && typeof parsed.mcpServers === 'object' && !Array.isArray(parsed.mcpServers)) {
+    maps.push(parsed.mcpServers);
+  }
+  if (source === 'claude' && parsed.projects && typeof parsed.projects === 'object' && !Array.isArray(parsed.projects)) {
+    for (const projVal of Object.values(parsed.projects)) {
+      if (projVal && typeof projVal === 'object' && !Array.isArray(projVal) &&
+          projVal.mcpServers && typeof projVal.mcpServers === 'object' && !Array.isArray(projVal.mcpServers)) {
+        maps.push(projVal.mcpServers);
+      }
+    }
+  }
+  return maps;
+}
+
+function probeTcpConnect(host, port, timeoutMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const sock = new net.Socket();
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      try { sock.destroy(); } catch (_) { /* ignore */ }
+      resolve(ok);
+    };
+    sock.setTimeout(timeoutMs);
+    sock.once('connect', () => done(true));
+    sock.once('timeout', () => done(false));
+    sock.once('error', () => done(false));
+    try {
+      sock.connect(port, host);
+    } catch (_) {
+      done(false);
+    }
+  });
+}
+
+async function probeLocalEndpointReachable(endpointUrl, timeoutMs = 600) {
+  if (!endpointUrl) return false;
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(endpointUrl);
+  } catch (_) {
+    return false;
+  }
+  const t0 = Date.now();
+  try {
+    const res = await fetch(endpointUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res && res.body) {
+      try { res.body.cancel(); } catch (_) { /* ignore */ }
+    }
+    return res.status >= 100;
+  } catch (e) {
+    const code = (e && e.cause && e.cause.code) || (e && e.code) || '';
+    if (code === 'ECONNREFUSED') return false;
+    const remaining = Math.max(120, timeoutMs - (Date.now() - t0));
+    const port = parsedUrl.port ? Number(parsedUrl.port) : (parsedUrl.protocol === 'https:' ? 443 : 80);
+    const host = parsedUrl.hostname === '[::1]' ? '::1' : parsedUrl.hostname;
+    return probeTcpConnect(host, port, Math.min(remaining, 400));
+  }
+}
+
+async function detectLocalMcpConnectors() {
+  const homeDir = (process.env.GB_TARGET_HOME && path.resolve(process.env.GB_TARGET_HOME))
+    || process.env.HOME
+    || process.env.USERPROFILE
+    || os.homedir();
+
+  const candidateFiles = [
+    { source: 'antigravity', filePath: path.join(homeDir, '.gemini', 'config', 'mcp_config.json') },
+    { source: 'antigravity', filePath: path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json') },
+    { source: 'cursor', filePath: path.join(homeDir, '.cursor', 'mcp.json') },
+    { source: 'claude', filePath: path.join(homeDir, '.claude.json') },
+  ];
+
+  const byName = new Map();
+  for (const { source, filePath } of candidateFiles) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const st = fs.statSync(filePath);
+      if (!st.isFile() || st.size > 5 * 1024 * 1024) continue;
+      const raw = fs.readFileSync(filePath, 'utf8');
+      if (!raw.trim()) continue;
+      const parsed = JSON.parse(raw);
+      const serverMaps = collectMcpServerMapsFromJson(parsed, source);
+      for (const serverMap of serverMaps) {
+        for (const [rawKey, entry] of Object.entries(serverMap)) {
+          if (typeof rawKey !== 'string') continue;
+          const cleanName = rawKey.trim().replace(/^@+/, '');
+          if (!cleanName || cleanName.length > 80 || /[\s\r\n\0]/.test(cleanName)) continue;
+          if (cleanName.toLowerCase().startsWith('gemini-bridge')) continue;
+          const endpoint = extractSafeLoopbackUrlFromServerEntry(entry);
+          if (!byName.has(cleanName)) {
+            byName.set(cleanName, {
+              name: cleanName,
+              mention: '@' + cleanName,
+              source,
+              endpoint: endpoint || null,
+            });
+          } else {
+            const prev = byName.get(cleanName);
+            if (!prev.endpoint && endpoint) {
+              prev.endpoint = endpoint;
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // Ignore unreadable or malformed external config file
+    }
+  }
+
+  const items = Array.from(byName.values());
+  const detected = await Promise.all(
+    items.map(async (item) => ({
+      name: item.name,
+      mention: item.mention,
+      source: item.source,
+      endpoint: item.endpoint,
+      reachable: item.endpoint ? await probeLocalEndpointReachable(item.endpoint, 600) : false,
+    }))
+  );
+
+  return {
+    detected,
+    presets: [...CONNECTOR_PRESETS],
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1496,6 +1826,31 @@ async function submitAsyncTask(body, { forcedWorker = null, forceFollowup = fals
     return { status: attCheck.status, body: { ok: false, error: attCheck.error } };
   }
 
+  if (body.connector !== undefined && body.connector !== null) {
+    if (typeof body.connector !== 'string' || body.connector.trim().length > 200 || /[\r\n\0]/.test(body.connector)) {
+      return {
+        status: 400,
+        body: { ok: false, error: { code: 'INVALID_CONNECTOR', message: 'connector 必须是合法的字符串（如 @webcodex / builtin / none）' } },
+      };
+    }
+  }
+
+  if (body.projectDir !== undefined && body.projectDir !== null) {
+    if (typeof body.projectDir !== 'string' || body.projectDir.trim().length > 2000 || /[\r\n\0]/.test(body.projectDir)) {
+      return {
+        status: 400,
+        body: { ok: false, error: { code: 'INVALID_PROJECT_DIR', message: 'projectDir 必须是合法的本地目录路径字符串' } },
+      };
+    }
+  }
+
+  if (body.codingTask !== undefined && body.codingTask !== null && typeof body.codingTask !== 'boolean') {
+    return {
+      status: 400,
+      body: { ok: false, error: { code: 'INVALID_CODING_TASK', message: 'codingTask 必须是布尔值' } },
+    };
+  }
+
   // Relay-native managed git worktree creation when createWorktree: true and worktree is not pre-supplied
   let resolvedWorktreeInput = forceFollowup ? undefined : body.worktree;
   let resolvedBranchInput = forceFollowup ? undefined : body.branch;
@@ -1541,9 +1896,9 @@ async function submitAsyncTask(body, { forcedWorker = null, forceFollowup = fals
     chatUrl = null;
   }
 
-  const promptPrefix = body.promptPrefix !== undefined
-    ? String(body.promptPrefix || '').trim()
-    : settings.defaultPromptPrefix;
+  const explicitPromptPrefix = (body.promptPrefix !== undefined && body.promptPrefix !== null)
+    ? String(body.promptPrefix)
+    : undefined;
 
   const requestedModel = typeof body.model === 'string' && body.model.trim()
     ? body.model.trim().slice(0, 100)
@@ -1561,13 +1916,19 @@ async function submitAsyncTask(body, { forcedWorker = null, forceFollowup = fals
     thinkingLevel: requestedThinkingLevel,
     mode: requestedMode,
     worktree: resolvedWorktreeInput,
+    projectDir: body.projectDir,
+    repo: body.repo,
+    createWorktree: body.createWorktree === true,
+    connector: body.connector,
+    codingTask: typeof body.codingTask === 'boolean' ? body.codingTask : undefined,
     branch: resolvedBranchInput,
     managedWorktreeId,
     doneMarker: body.doneMarker,
     resultFile: body.resultFile,
-    promptPrefix,
+    promptPrefix: explicitPromptPrefix,
     attachments: attCheck.items,
     requireResultFile: body.requireResultFile === true,
+    relaySettings: settings,
   });
 
   const timeoutMs = clamp(Number(body.timeoutMs) || DEFAULT_TASK_TIMEOUT_MS, 5000, 1200000);
@@ -1647,6 +2008,10 @@ async function submitAsyncTask(body, { forcedWorker = null, forceFollowup = fals
         resultFile: task.resultFile,
         doneMarker: task.doneMarker,
         worktree: task.worktree,
+        projectDir: task.projectDir,
+        connector: task.connector,
+        connectorMode: task.connectorMode,
+        codingTask: task.codingTask,
         worktreeId: task.managedWorktreeId,
         branch: task.branch,
         attachments: task.attachments,
@@ -1932,6 +2297,10 @@ const server = http.createServer(async (req, res) => {
           minIntervalMs: settings.minIntervalMs,
           jitterMs: settings.jitterMs,
           defaultPromptPrefix: settings.defaultPromptPrefix || null,
+          workspaceMcpMode: settings.workspaceMcpMode,
+          externalConnector: settings.externalConnector || '',
+          externalConnectorUrl: settings.externalConnectorUrl || '',
+          prefixScope: settings.prefixScope,
           workspaceDir: settings.workspaceDir || process.cwd(),
           remoteMcpPort: settings.remoteMcpPort,
           remoteMcpRunning: isRemoteMcpRunning(),
@@ -1947,6 +2316,12 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && pathname === '/config') {
       sendJson(res, 200, { ok: true, data: publicSettings() });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/connectors/detect') {
+      const data = await detectLocalMcpConnectors();
+      sendJson(res, 200, { ok: true, data });
       return;
     }
 

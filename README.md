@@ -16,7 +16,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-**Gemini Bridge (`v0.5.1`)** is a zero-dependency, **100% self-contained** local bridge and orchestration layer that turns your real logged-in **Gemini**, **ChatGPT**, **Claude**, **DeepSeek**, **Kimi**, and **Grok** browser sessions into autonomous async subagents and a local `/v1` AI gateway for coding agents and IDEs (Antigravity, Claude Code, Codex CLI, Cursor, Cline, Continue, Windsurf)—with **zero cookie extraction**, **multimodal local file upload**, **relay-managed Git worktrees**, a **Built-in Streamable HTTP Workspace MCP Server with OAuth 2.0**, **Managed Cloudflare Tunnels**, and a **Local Web Management Console**.
+**Gemini Bridge (`v0.5.1`)** is a zero-dependency, **100% self-contained** local bridge and orchestration layer that turns your real logged-in **Gemini**, **ChatGPT**, **Claude**, **DeepSeek**, **Kimi**, and **Grok** browser sessions into autonomous async subagents and a local `/v1` AI gateway for coding agents and IDEs (Antigravity, Claude Code, Codex CLI, Cursor, Cline, Continue, Windsurf)—with **zero cookie extraction**, **multimodal local file upload**, **relay-managed Git worktrees**, a **Pluggable Web-to-Local Workspace MCP Architecture** (reuse external connectors like **`@webcodex`** or use the **Built-in Streamable HTTP Workspace MCP Server with OAuth 2.0**), **Managed Cloudflare Tunnels**, and a **Bilingual (`EN` / `中文`) Local Web Management Console**.
 
 ### What's New in v0.5.1
 
@@ -39,7 +39,10 @@
    - Built-in local HTTP gateway exposes **OpenAI-compatible** (`GET /v1/models`, `POST /v1/chat/completions` JSON + SSE) and **Anthropic-compatible** (`POST /v1/messages` JSON + SSE with `thinking` blocks, `POST /v1/messages/count_tokens`) endpoints with automatic multi-turn browser tab reuse:
      - Use **Stdio Worker MCP + Built-in Workspace MCP (`createWorktree: true`)** for autonomous multi-step coding, file editing, and test execution.
      - Use **Local `/v1` IDE Gateway** to pick web models directly inside IDE `/model` dropdowns (Cursor, Cline, Continue, Claude Code) for interactive chat, deep reasoning, and code review.
-6. **Zero-Trust Loopback & Public Tunnel Security Hardening**:
+6. **Pluggable / Hybrid Web-to-Local MCP Mode (`@webcodex` External Compatible + Built-in `8766`) & Bilingual (`EN` / `中文`) Web Console**:
+   - **3-Mode Pluggable Web-to-Local MCP**: Choose between **Built-in Workspace MCP** (`builtin`, port `8766`), **External MCP Compatible Mode** (`external` — 1-click reuse of existing third-party Web-to-Local connectors like **`@webcodex`**, `@filesystem`, or `@desktop-commander` with safe local MCP auto-discovery via `GET /connectors/detect`, smart `prefixScope: "coding" | "always"` so pure Q&A stays clean, and automatic inline ```` ```json ```` `resultJson` parsing for project-sandboxed external MCPs), or **Pure Web Chat** (`none`).
+   - **Built-in `EN` / `中文` Web Console Language Switcher**: Instant zero-reload bilingual toggle (`#langSwitcher`) with `?lang=zh|en` query support, `localStorage` (`gb_ui_lang`) persistence, and browser locale auto-detection.
+7. **Zero-Trust Loopback & Public Tunnel Security Hardening**:
    - Loopback HTTP relay enforces strict `Origin`, `Sec-Fetch-Site`, and `Content-Type: application/json` guards (`403 FORBIDDEN_ORIGIN` / `415 INVALID_CONTENT_TYPE`) plus WebSocket `/ws` `Origin` validation to block browser CSRF and cross-origin hijacking even when `GB_TOKEN` is unset.
    - Public tunnel OAuth consent (`/oauth/authorize`) requires constant-time **Workspace Owner Token** verification (`403 OWNER_TOKEN_REQUIRED`) on proxied/remote requests, and unauthenticated proxied `GET /health` scrubs host filesystem paths.
 
@@ -71,8 +74,9 @@ Local Orchestrator Agent / IDE (Antigravity / Claude Code / Codex / Cursor / Cli
   │
   ▼  HTTP 127.0.0.1:8765 (Zero-Trust Origin / Sec-Fetch-Site / JSON CSRF Guard)
 Local Relay + Web Console + Worktree Manager + /v1 Gateway (relay/server.mjs + worktree.mjs + gateway.mjs)
-  ├── Local Web Management Console at http://127.0.0.1:8765/ (relay/ui.html, zero external deps)
+  ├── Local Web Management Console at http://127.0.0.1:8765/ (relay/ui.html, zero external deps, EN / 中文 language switcher)
   │     ├── Multi-Session Browser Pool, 6 Providers, Model/Thinking/Mode & Live Streaming Progress
+  │     ├── Pluggable Web-to-Local MCP Mode Switcher (Built-in 8766 · External @webcodex · Pure Web Chat)
   │     ├── Relay-Native Git Worktrees Panel (live diff viewer, 1-click merge & cleanup)
   │     ├── Multi-Project Inventory, Read-Only Safety Toggle & Live MCP Audit Diff Viewer
   │     └── Managed Cloudflare Tunnel & Local /v1 IDE Gateway Quick-Connect Card
@@ -115,7 +119,7 @@ gemini-bridge/
 │   ├── task-store.mjs        # Persistent worker/task/settings store, bounded retention & adaptive prompt contract
 │   ├── worktree.mjs          # Relay-native Git worktree lifecycle manager (create, list, diff, merge, remove)
 │   ├── gateway.mjs           # OpenAI (/v1/chat/completions, /v1/models) & Anthropic (/v1/messages) gateway
-│   ├── ui.html               # Zero-dependency Local Web Management Console (served at /)
+│   ├── ui.html               # Zero-dependency Bilingual (EN / 中文) Local Web Management Console (served at /)
 │   └── ws.mjs                # Zero-dependency RFC 6455 WebSocket server
 ├── remote-mcp/
 │   ├── server.mjs            # Streamable HTTP Workspace MCP server (port 8766, proxied /health scrubbing)
@@ -184,7 +188,7 @@ node scripts/setup.mjs --workspace /path/to/repo --prefix @workspace
 node relay/server.mjs
 ```
 - If port `8765` is occupied by another service, `setup.mjs` automatically picks an open port and writes `extension/relay-defaults.json` so the browser extension discovers it automatically.
-- Open the **Local Web Console** URL printed by `setup.mjs` (default **`http://127.0.0.1:8765/`**).
+- Open the **Local Web Console** URL printed by `setup.mjs` (default **`http://127.0.0.1:8765/`**); the console auto-detects your browser locale and provides an instant **EN / 中文** switcher in the top header (persisted in `localStorage`).
 
 #### Step 2: Load the Browser Extension (or Launch Dedicated Profile)
 - Either run `node scripts/cli.mjs launch-browser --provider gemini`, **or** load unpacked once in your main browser:
@@ -203,9 +207,25 @@ Confirm `extensionConnected: true`, `editor` is non-null, and `health.status` is
 
 ---
 
-## 4. Built-in Workspace MCP & Local Web Console (Autonomous Coding)
+## 4. Pluggable Web-to-Local MCP (`@webcodex` External or Built-in Workspace MCP) & Bilingual Web Console
 
-Gemini Bridge ships its own **Streamable HTTP Workspace MCP Server** (`remote-mcp/server.mjs`) with **OAuth 2.0 PKCE**, **Managed Cloudflare Tunnel**, **Read-Only Safety Mode**, **Multi-Project Inventory**, and a **Live Audit Log & Diff Viewer**:
+Gemini Bridge features a **Pluggable / Hybrid Web-to-Local MCP Architecture** controlled directly from the **Bilingual (`EN` / `中文`) Local Web Console** (`http://127.0.0.1:8765/`, with `localStorage` persistence and browser locale auto-detection), `scripts/setup.mjs`, or per-task parameters:
+
+### Mode A: Reuse an Existing Third-Party External MCP Connector (e.g. `@webcodex`, `@filesystem`, `@desktop-commander`)
+
+If you already connected a third-party Web-to-Local MCP connector such as **`@webcodex`** in Gemini / ChatGPT / Claude Web, you can reuse it in **1 click** without running a second tunnel:
+
+1. In the **Web-to-Local MCP Mode** panel of `http://127.0.0.1:8765/`, select **External MCP (e.g. `@webcodex`)**—or click any auto-discovered chip from `GET /connectors/detect` (which safely scans local MCP server names & loopback health without reading tokens)—and set **Connector Prefix Scope** to **`Coding / File Tasks Only` (`coding`)** or **`All Tasks` (`always`)**, or configure via CLI:
+   ```bash
+   node scripts/setup.mjs --connector @webcodex --prefix-scope coding
+   ```
+2. Submit coding tasks targeting any local project directory or git worktree (`connector: "@webcodex"`, `projectDir: "/path/to/repo"`, `codingTask: true`, or `--connector @webcodex --project-dir /path/to/repo --coding`).
+   - With `prefixScope: "coding"`, pure Q&A and Deep Research prompts stay 100% clean (no `@webcodex` prepended), while coding/file tasks automatically prepend `@webcodex` and use an external-sandbox-compatible `[Worker Execution Contract]` that parses the inline ```` ```json ```` summary block into `task.resultJson` without writing outside the project root!
+   - The browser extension's `autoAllow` engine automatically approves external MCP tool permission cards (including `webcodex` tools).
+
+### Mode B: Built-in Zero-Dep Streamable HTTP Workspace MCP (`remote-mcp/server.mjs`, Port `8766`)
+
+If you want an out-of-the-box zero-dependency solution, Gemini Bridge ships its own **Streamable HTTP Workspace MCP Server** (`remote-mcp/server.mjs`) with **OAuth 2.0 PKCE**, **Managed Cloudflare Tunnel**, **Read-Only Safety Mode**, **Multi-Project Inventory**, and a **Live Audit Log & Diff Viewer**:
 
 1. **Open the Local Web Console** (`http://127.0.0.1:8765/`) and configure your **Workspace Root** or register multiple repos in **Project Inventory**.
 2. **Start Workspace MCP** (`http://127.0.0.1:8766` by default; static token persisted in `.gemini-bridge/remote-mcp.json`, OAuth state in `.gemini-bridge/oauth.json`).

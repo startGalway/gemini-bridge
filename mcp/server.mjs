@@ -181,6 +181,13 @@ function sanitizeIdPart(raw) {
     .slice(0, 48);
 }
 
+function resolveDirInput(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return undefined;
+  if (path.isAbsolute(s) || /^[a-zA-Z]:[\\/]/.test(s)) return s;
+  return path.resolve(s);
+}
+
 async function createGitWorktree({ repo, workerId, worktree, branch }) {
   const repoPath = path.resolve(repo);
   const idPart = sanitizeIdPart(workerId) || crypto.randomBytes(4).toString('hex');
@@ -442,6 +449,18 @@ const TOOLS = [
           type: 'boolean',
           description: 'If true and repo is provided, creates a managed git worktree and branch before submitting.',
         },
+        connector: {
+          type: 'string',
+          description: 'Optional Web-to-Local MCP connector for this task/worker: "@webcodex" (or any external @handle like "webcodex" / "@filesystem"), "builtin" (Gemini Bridge Built-in Workspace MCP), or "none" (pure web chat). Persisted on the worker for follow-ups.',
+        },
+        projectDir: {
+          type: 'string',
+          description: 'Optional local project directory path for coding tasks using an external Web-to-Local MCP connector (such as "@webcodex") without a git worktree. Persisted on the worker for follow-ups.',
+        },
+        codingTask: {
+          type: 'boolean',
+          description: 'Optional: mark this task as a local coding/workspace task even without worktree or projectDir (applies coding-scoped connector prefix and workspace execution contract).',
+        },
         newChat: {
           type: 'boolean',
           description: 'Whether to start a new web chat. Defaults to true for new workers and false for existing workers.',
@@ -543,6 +562,18 @@ const TOOLS = [
           type: 'array',
           items: { type: 'string' },
           description: 'Optional array of local file paths to upload with this follow-up prompt.',
+        },
+        connector: {
+          type: 'string',
+          description: 'Optional Web-to-Local MCP connector override for this follow-up ("@webcodex", "builtin", or "none"). Omit to automatically reuse the worker\'s bound connector.',
+        },
+        projectDir: {
+          type: 'string',
+          description: 'Optional local project directory override for this follow-up. Omit to automatically reuse the worker\'s bound projectDir.',
+        },
+        codingTask: {
+          type: 'boolean',
+          description: 'Optional: mark or override whether this follow-up is a local coding/workspace task.',
         },
         promptPrefix: {
           type: 'string',
@@ -656,12 +687,18 @@ async function handleToolCall(name, rawArgs, requestParams = {}) {
     if (args.createWorktree === true && !worktree) body.createWorktree = true;
     if (worktree !== undefined) body.worktree = worktree;
     if (branch !== undefined) body.branch = branch;
+    if (typeof args.connector === 'string' && args.connector.trim()) body.connector = args.connector.trim();
+    if (typeof args.projectDir === 'string' && args.projectDir.trim()) {
+      const resolvedProj = resolveDirInput(args.projectDir);
+      if (resolvedProj !== undefined) body.projectDir = resolvedProj;
+    }
+    if (typeof args.codingTask === 'boolean') body.codingTask = args.codingTask;
     if (typeof args.newChat === 'boolean') body.newChat = args.newChat;
     if (typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs)) body.timeoutMs = args.timeoutMs;
     if (typeof args.doneMarker === 'string') body.doneMarker = args.doneMarker;
     if (typeof args.requireResultFile === 'boolean') body.requireResultFile = args.requireResultFile;
     if (typeof args.promptPrefix === 'string') body.promptPrefix = args.promptPrefix;
-    else if (DEFAULT_PROMPT_PREFIX) body.promptPrefix = DEFAULT_PROMPT_PREFIX;
+    else if (DEFAULT_PROMPT_PREFIX && !body.connector) body.promptPrefix = DEFAULT_PROMPT_PREFIX;
 
     const { data } = await callRelay('POST', '/tasks', body, 30000);
     if (!data.ok || args.wait === false) {
@@ -704,10 +741,16 @@ async function handleToolCall(name, rawArgs, requestParams = {}) {
     if (typeof args.model === 'string' && args.model.trim()) body.model = args.model.trim();
     if (typeof args.thinkingLevel === 'string' && args.thinkingLevel.trim()) body.thinkingLevel = args.thinkingLevel.trim();
     if (Array.isArray(args.attachments) && args.attachments.length) body.attachments = args.attachments;
+    if (typeof args.connector === 'string' && args.connector.trim()) body.connector = args.connector.trim();
+    if (typeof args.projectDir === 'string' && args.projectDir.trim()) {
+      const resolvedProj = resolveDirInput(args.projectDir);
+      if (resolvedProj !== undefined) body.projectDir = resolvedProj;
+    }
+    if (typeof args.codingTask === 'boolean') body.codingTask = args.codingTask;
     if (typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs)) body.timeoutMs = args.timeoutMs;
     if (typeof args.requireResultFile === 'boolean') body.requireResultFile = args.requireResultFile;
     if (typeof args.promptPrefix === 'string') body.promptPrefix = args.promptPrefix;
-    else if (DEFAULT_PROMPT_PREFIX) body.promptPrefix = DEFAULT_PROMPT_PREFIX;
+    else if (DEFAULT_PROMPT_PREFIX && !body.connector) body.promptPrefix = DEFAULT_PROMPT_PREFIX;
 
     const { data } = await callRelay('POST', '/workers/' + encodeURIComponent(workerId) + '/followup', body, 30000);
     if (!data.ok || args.wait === false) {

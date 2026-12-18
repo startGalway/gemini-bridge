@@ -4,7 +4,8 @@
 //
 // Usage:
 //   node scripts/setup.mjs [--agent auto|antigravity|cursor|claude|codex|all|none]
-//                          [--prefix @workspace] [--workspace <dir>] [--port 8765]
+//                          [--prefix @workspace] [--connector <@name|builtin|none>]
+//                          [--prefix-scope <always|coding>] [--workspace <dir>] [--port 8765]
 //                          [--daemon] [--generate-token] [--token <tok>]
 //                          [--install-runtime] [--target-home <dir>]
 //                          [--no-start] [--no-write-ext-defaults] [--json]
@@ -48,7 +49,11 @@ function parseArgs(argv) {
   const opts = {
     agent: 'auto',
     prefix: process.env.GB_PROMPT_PREFIX || '',
+    prefixExplicit: false,
+    connector: '',
+    prefixScope: '',
     workspace: process.env.GB_WORKSPACE_DIR ? path.resolve(process.env.GB_WORKSPACE_DIR) : '',
+    workspaceExplicit: false,
     port: Number.isInteger(envPort) && envPort > 0 ? envPort : DEFAULT_PORT,
     portExplicit: false,
     startRelay: true,
@@ -68,8 +73,10 @@ function parseArgs(argv) {
       return argv[++i];
     };
     if (a === '--agent') opts.agent = String(next()).trim().toLowerCase();
-    else if (a === '--prefix') opts.prefix = String(next()).trim();
-    else if (a === '--workspace') opts.workspace = path.resolve(String(next()).trim());
+    else if (a === '--prefix') { opts.prefix = String(next()).trim(); opts.prefixExplicit = true; }
+    else if (a === '--connector') opts.connector = String(next()).trim();
+    else if (a === '--prefix-scope') opts.prefixScope = String(next()).trim().toLowerCase();
+    else if (a === '--workspace') { opts.workspace = path.resolve(String(next()).trim()); opts.workspaceExplicit = true; }
     else if (a === '--port') {
       opts.port = Number(next());
       opts.portExplicit = true;
@@ -87,7 +94,8 @@ function parseArgs(argv) {
         'Gemini Bridge Setup\n\n' +
         'Usage:\n' +
         '  node scripts/setup.mjs [--agent auto|antigravity|cursor|claude|codex|all|none]\n' +
-        '                         [--prefix @workspace] [--workspace <dir>] [--port 8765]\n' +
+        '                         [--prefix @workspace] [--connector <@name|builtin|none>]\n' +
+        '                         [--prefix-scope <always|coding>] [--workspace <dir>] [--port 8765]\n' +
         '                         [--daemon] [--generate-token] [--token <tok>]\n' +
         '                         [--install-runtime] [--target-home <dir>]\n' +
         '                         [--no-start] [--no-write-ext-defaults] [--json]\n'
@@ -97,6 +105,9 @@ function parseArgs(argv) {
   }
   if (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535) {
     throw new Error('Invalid --port value: ' + opts.port);
+  }
+  if (opts.prefixScope && opts.prefixScope !== 'always' && opts.prefixScope !== 'coding') {
+    throw new Error('Invalid --prefix-scope value: ' + opts.prefixScope + ' (expected always or coding)');
   }
   return opts;
 }
@@ -194,11 +205,123 @@ async function resolveRelayPort(opts, token) {
   );
 }
 
-function startRelayDetached({ rootDir, relayEntry, port, prefix, workspace, token }) {
+function parseConnectorFlag(raw) {
+  if (!raw || !String(raw).trim()) return null;
+  const s = String(raw).trim();
+  const lower = s.toLowerCase();
+  if (lower === 'none') {
+    return { workspaceMcpMode: 'none', externalConnector: '' };
+  }
+  if (lower === 'builtin') {
+    return { workspaceMcpMode: 'builtin' };
+  }
+  const clean = s === '@' ? '' : (s.startsWith('@') ? s : '@' + s);
+  if (!clean) return null;
+  return { workspaceMcpMode: 'external', externalConnector: clean };
+}
+
+function detectExternalMcpNames(homeDir) {
+  const names = [];
+  const seen = new Set();
+  const files = [
+    path.join(homeDir, '.gemini', 'config', 'mcp_config.json'),
+    path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'),
+    path.join(homeDir, '.cursor', 'mcp.json'),
+    path.join(homeDir, '.claude.json'),
+  ];
+  const recordKeys = (obj) => {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+    for (const rawKey of Object.keys(obj)) {
+      if (typeof rawKey !== 'string') continue;
+      const clean = rawKey.trim().replace(/^@+/, '');
+      if (!clean || clean.length > 80 || /[\s\r\n\0]/.test(clean)) continue;
+      if (clean.toLowerCase().startsWith('gemini-bridge')) continue;
+      if (!seen.has(clean)) {
+        seen.add(clean);
+        names.push(clean);
+      }
+    }
+  };
+  for (const fp of files) {
+    try {
+      if (!fs.existsSync(fp)) continue;
+      const st = fs.statSync(fp);
+      if (!st.isFile() || st.size > 5 * 1024 * 1024) continue;
+      const raw = fs.readFileSync(fp, 'utf8').trim();
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      recordKeys(parsed.mcpServers);
+      if (fp.endsWith('.claude.json') && parsed.projects && typeof parsed.projects === 'object' && !Array.isArray(parsed.projects)) {
+        for (const pVal of Object.values(parsed.projects)) {
+          if (pVal && typeof pVal === 'object' && !Array.isArray(pVal)) {
+            recordKeys(pVal.mcpServers);
+          }
+        }
+      }
+    } catch (_) {
+      // Ignore unreadable or invalid JSON config files
+    }
+  }
+  return names;
+}
+
+function persistStateSettingsOffline(activeRoot, patch) {
+  const stateDir = process.env.GB_STATE_DIR
+    ? path.resolve(process.env.GB_STATE_DIR)
+    : path.join(activeRoot, '.gemini-bridge');
+  const stateFile = path.join(stateDir, 'state.json');
+  fs.mkdirSync(stateDir, { recursive: true });
+  let parsed = {};
+  try {
+    if (fs.existsSync(stateFile)) {
+      const raw = fs.readFileSync(stateFile, 'utf8').trim();
+      if (raw) parsed = JSON.parse(raw);
+    }
+  } catch (_) {
+    parsed = {};
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) parsed = {};
+  const prevSettings = (parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings))
+    ? parsed.settings
+    : {};
+  parsed.version = parsed.version || 2;
+  parsed.updatedAt = Date.now();
+  parsed.settings = { ...prevSettings, ...patch };
+  if (!Array.isArray(parsed.worktrees)) parsed.worktrees = [];
+  if (!Array.isArray(parsed.workers)) parsed.workers = [];
+  if (!Array.isArray(parsed.tasks)) parsed.tasks = [];
+  fs.writeFileSync(stateFile, JSON.stringify(parsed, null, 2) + '\n', 'utf8');
+}
+
+async function patchRunningRelayConfig(baseUrl, token, patch) {
+  try {
+    const headers = { 'content-type': 'application/json' };
+    if (token) headers['x-bridge-token'] = token;
+    const res = await fetch(baseUrl + '/config', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(patch),
+      signal: AbortSignal.timeout(2000),
+    });
+    return res.ok;
+  } catch (_) {
+    return false;
+  }
+}
+
+function startRelayDetached({ rootDir, relayEntry, port, prefix, workspace, token, connectorConfig, prefixScope }) {
   const env = { ...process.env, GB_PORT: String(port) };
   if (prefix) env.GB_PROMPT_PREFIX = prefix;
   if (workspace) env.GB_WORKSPACE_DIR = workspace;
   if (token) env.GB_TOKEN = token;
+  if (connectorConfig) {
+    env.GB_WORKSPACE_MCP_MODE = connectorConfig.workspaceMcpMode;
+    if (connectorConfig.externalConnector !== undefined) {
+      env.GB_EXTERNAL_CONNECTOR = connectorConfig.externalConnector;
+    }
+  }
+  if (prefixScope) env.GB_PREFIX_SCOPE = prefixScope;
   const child = spawn(process.execPath, [relayEntry], {
     cwd: rootDir,
     env,
@@ -265,6 +388,20 @@ async function main() {
   let status = resolved.status;
   let startedPid = null;
 
+  const connectorConfig = parseConnectorFlag(opts.connector);
+  const configPatch = {};
+  if (opts.prefixExplicit) configPatch.defaultPromptPrefix = opts.prefix;
+  if (opts.workspaceExplicit) configPatch.workspaceDir = opts.workspace;
+  if (connectorConfig) {
+    configPatch.workspaceMcpMode = connectorConfig.workspaceMcpMode;
+    if (connectorConfig.externalConnector !== undefined) {
+      configPatch.externalConnector = connectorConfig.externalConnector;
+    }
+  }
+  if (opts.prefixScope) {
+    configPatch.prefixScope = opts.prefixScope;
+  }
+
   if (!status && opts.startRelay) {
     startedPid = startRelayDetached({
       rootDir: activeRoot,
@@ -273,12 +410,21 @@ async function main() {
       prefix: opts.prefix,
       workspace: opts.workspace,
       token: relayToken,
+      connectorConfig,
+      prefixScope: opts.prefixScope,
     });
     for (let i = 0; i < 25; i++) {
       await sleep(200);
       status = await fetchStatus(baseUrl, relayToken);
       if (status) break;
     }
+  }
+
+  if (status && Object.keys(configPatch).length > 0) {
+    await patchRunningRelayConfig(baseUrl, relayToken, configPatch);
+    status = (await fetchStatus(baseUrl, relayToken)) || status;
+  } else if (!status && (connectorConfig || opts.prefixScope)) {
+    persistStateSettingsOffline(activeRoot, configPatch);
   }
 
   let extensionDefaultsWritten = false;
@@ -363,6 +509,7 @@ async function main() {
     cliHints.push('codex mcp add gemini-bridge-worker -- node "' + toForwardSlash(activeMcpEntry) + '"');
   }
 
+  const detectedExternalMcps = detectExternalMcpNames(home);
   const webUiUrl = baseUrl + '/';
   const report = {
     ok: true,
@@ -371,6 +518,10 @@ async function main() {
     runtimeInstalled: shouldInstallRuntime,
     extensionDir: activeExtDir,
     workspaceDir: opts.workspace || null,
+    workspaceMcpMode: (status && status.workspaceMcpMode) || (connectorConfig && connectorConfig.workspaceMcpMode) || 'builtin',
+    externalConnector: (status && typeof status.externalConnector === 'string' ? status.externalConnector : '') || (connectorConfig && connectorConfig.externalConnector) || '',
+    prefixScope: (status && status.prefixScope) || opts.prefixScope || 'always',
+    detectedExternalMcps,
     port: chosenPort,
     portAutoSelected,
     tokenGenerated: !!opts.generateToken,
@@ -414,6 +565,14 @@ async function main() {
   process.stdout.write('Web UI       : ' + report.webUiUrl + '\n');
   if (report.workspaceDir) {
     process.stdout.write('Workspace    : ' + report.workspaceDir + '\n');
+  }
+  process.stdout.write(
+    'MCP Mode     : ' + report.workspaceMcpMode +
+    (report.externalConnector ? ' (' + report.externalConnector + ', scope=' + report.prefixScope + ')' : ' (scope=' + report.prefixScope + ')') +
+    '\n'
+  );
+  if (detectedExternalMcps.length > 0) {
+    process.stdout.write('External MCPs: ' + detectedExternalMcps.map((n) => '@' + n).join(', ') + '\n');
   }
   if (relayToken) {
     process.stdout.write('Relay Token  : configured' + (opts.generateToken ? ' (newly generated)' : '') + '\n');

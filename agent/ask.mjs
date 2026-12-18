@@ -54,6 +54,9 @@ const HELP = `Gemini Bridge CLI (v0.5.1)
   --repo <dir>        配合 --submit / --create-worktree 指定源 git 仓库目录
   --create-worktree   配合 --submit 与 --repo 自动创建受管 git worktree
   --worktree <path>   配合 --submit 指定工作目录 / git worktree 路径
+  --project-dir <dir> 配合 --submit / --followup 指定外部 MCP（如 @webcodex）目标本地项目目录
+  --connector <val>   配合 --submit / --followup 指定连接器：@webcodex | builtin | none（支持任意 @名称）
+  --coding            配合 --submit / --followup 标记为本地代码/文件任务（自动应用 coding 作用域前缀与执行合约）
   --branch <name>     配合 --submit 指定 git 分支名
   --done-marker <str> 配合 --submit / --followup 指定完成标记（默认 <<TASK_DONE>>）
   --prefix <str>      配合 --submit / --followup 指定自定义提示词前缀（如 @workspace）
@@ -66,6 +69,13 @@ const HELP = `Gemini Bridge CLI (v0.5.1)
 function fail(msg, code = 2) {
   process.stderr.write(msg + '\n');
   process.exit(code);
+}
+
+function resolveDirArg(raw) {
+  const s = String(raw || '').trim();
+  if (!s) fail('--project-dir 不能为空', 2);
+  if (path.isAbsolute(s) || /^[a-zA-Z]:[\\/]/.test(s)) return s;
+  return path.resolve(s);
 }
 
 function parseFallbackList(raw, targetArr) {
@@ -115,6 +125,9 @@ function parseArgs(argv) {
     repo: undefined,
     createWorktree: false,
     worktree: undefined,
+    projectDir: undefined,
+    connector: undefined,
+    codingTask: false,
     branch: undefined,
     doneMarker: undefined,
     prefix: undefined,
@@ -166,6 +179,9 @@ function parseArgs(argv) {
     else if (a === '--repo') opts.repo = path.resolve(next());
     else if (a === '--create-worktree') opts.createWorktree = true;
     else if (a === '--worktree') opts.worktree = next();
+    else if (a === '--project-dir') opts.projectDir = resolveDirArg(next());
+    else if (a === '--connector') opts.connector = String(next()).trim();
+    else if (a === '--coding') opts.codingTask = true;
     else if (a === '--branch') opts.branch = next();
     else if (a === '--done-marker') opts.doneMarker = next();
     else if (a === '--prefix') opts.prefix = next();
@@ -333,7 +349,9 @@ function printTaskResult(t, timedOut = false) {
     (t.activeModel ? 'activeModel: ' + t.activeModel + '\n' : '') +
     (t.thinkingLevel ? 'thinkingLevel: ' + t.thinkingLevel + '\n' : '') +
     (t.activeThinkingLevel ? 'activeThinkingLevel: ' + t.activeThinkingLevel + '\n' : '') +
+    (t.connector ? 'connector: ' + t.connector + '\n' : '') +
     (t.worktree ? 'worktree: ' + t.worktree + '\n' : '') +
+    (t.projectDir ? 'projectDir: ' + t.projectDir + '\n' : '') +
     (t.branch ? 'branch: ' + t.branch + '\n' : '') +
     (t.geminiUrl ? 'geminiUrl: ' + t.geminiUrl + '\n' : '') +
     (t.resultFile ? 'resultFile: ' + t.resultFile + '\n' : '') +
@@ -421,8 +439,10 @@ async function main() {
       process.stdout.write(
         w.workerId +
         (w.provider ? '  provider=' + w.provider : '') +
+        (w.connector ? '  connector=' + w.connector : '') +
         (w.branch ? '  branch=' + w.branch : '') +
         (w.worktree ? '  worktree=' + w.worktree : '') +
+        (w.projectDir ? '  projectDir=' + w.projectDir : '') +
         (w.lastTaskId ? '  lastTask=' + w.lastTaskId : '') +
         (w.geminiUrl ? '  url=' + w.geminiUrl : '') +
         '\n'
@@ -484,6 +504,9 @@ async function main() {
     if (opts.stable !== undefined) body.stableMs = opts.stable;
     if (opts.doneMarker !== undefined) body.doneMarker = opts.doneMarker;
     if (opts.prefix !== undefined) body.promptPrefix = opts.prefix;
+    if (opts.connector !== undefined) body.connector = opts.connector;
+    if (opts.projectDir !== undefined) body.projectDir = opts.projectDir;
+    if (opts.codingTask) body.codingTask = true;
     if (opts.requireResultFile) body.requireResultFile = true;
     const { data } = await callRelay(opts, 'POST', '/workers/' + encodeURIComponent(opts.followup) + '/followup', body, 30000);
     if (!data.ok) {
@@ -523,6 +546,9 @@ async function main() {
     if (opts.repo !== undefined) body.repo = opts.repo;
     if (opts.createWorktree) body.createWorktree = true;
     if (opts.worktree !== undefined) body.worktree = opts.worktree;
+    if (opts.projectDir !== undefined) body.projectDir = opts.projectDir;
+    if (opts.connector !== undefined) body.connector = opts.connector;
+    if (opts.codingTask) body.codingTask = true;
     if (opts.branch !== undefined) body.branch = opts.branch;
     if (opts.doneMarker !== undefined) body.doneMarker = opts.doneMarker;
     if (opts.prefix !== undefined) body.promptPrefix = opts.prefix;

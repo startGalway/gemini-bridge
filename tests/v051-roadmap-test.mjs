@@ -33,6 +33,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import vm from 'node:vm';
 import zlib from 'node:zlib';
 
 const execFileAsync = promisify(execFile);
@@ -260,6 +261,7 @@ const relay = spawn(process.execPath, [path.join(ROOT, 'relay', 'server.mjs')], 
     ...process.env,
     GB_PORT: String(RELAY_PORT),
     GB_STATE_DIR: STATE_DIR,
+    GB_TARGET_HOME: TMP_HOME_DIR,
     GB_MIN_INTERVAL_MS: '15',
     GB_JITTER_MS: '0',
     GB_DAILY_LIMIT: '200',
@@ -717,6 +719,32 @@ try {
           },
         }));
       }, 2400);
+      return;
+    }
+
+    if (promptStr.includes('EXTERNAL_CONNECTOR_JSON_TEST')) {
+      setTimeout(() => {
+        const url = p.chatUrl || ('https://gemini.google.com/app/ext-conn-' + (++chatCounter));
+        const inlineSummary = JSON.stringify({
+          status: 'done',
+          summary: 'Completed via @webcodex external MCP',
+          filesChanged: ['src/app.mjs'],
+          testsRun: ['npm test'],
+          notes: 'sandbox-safe inline summary',
+        }, null, 2);
+        wsA.send(JSON.stringify({
+          type: 'result',
+          id: msg.id,
+          ok: true,
+          data: {
+            text: 'Applied workspace edits via @webcodex.\n```json\n' + inlineSummary + '\n```\n' + (p.doneMarker || '<<TASK_DONE>>'),
+            url,
+            provider: 'gemini',
+            activeModel: 'Gemini 3.1 Pro',
+            doneMarkerSeen: true,
+          },
+        }));
+      }, 45);
       return;
     }
 
@@ -1265,13 +1293,280 @@ try {
     'extension/content.js preserves fenced code blocks (```), handles Deep Research plan-confirmation cards, classifies RATE_LIMITED, and reports /probe health',
   );
 
-  // 4e. Web Console v0.5.1, Worktrees & /v1 Gateway UI check
+  // 4e. Web Console v0.5.1, Worktrees, /v1 Gateway, Bilingual EN/zh-CN i18n & Pluggable MCP UI check
   const uiHtml = await (await fetch(RELAY_BASE + '/')).text();
   check(
     uiHtml.includes('v0.5.1') &&
     uiHtml.includes('/worktrees') &&
     uiHtml.includes('/v1'),
     'Web Console (GET /) renders v0.5.1 with Worktrees manager and /v1 Gateway quick-connect UI',
+  );
+
+  check(
+    uiHtml.includes('id="langSwitcher"') &&
+    uiHtml.includes('id="langEnBtn"') &&
+    uiHtml.includes('id="langZhBtn"') &&
+    uiHtml.includes('gb_ui_lang') &&
+    uiHtml.includes('data-i18n=') &&
+    uiHtml.includes('id="workspaceMcpModePanel"') &&
+    uiHtml.includes('Built-in Workspace MCP') &&
+    uiHtml.includes('OAuth Tunnel Security') &&
+    uiHtml.includes('Extension Offline') &&
+    uiHtml.includes('Auto-refresh'),
+    'Web Console (GET /) includes #langSwitcher (#langEnBtn/#langZhBtn, gb_ui_lang, data-i18n, #workspaceMcpModePanel) while preserving v0.5.0/v0.5.1 raw-HTML English tokens',
+  );
+
+  // Extract & evaluate I18N dictionary from relay/ui.html and verify 100% EN <-> zh key parity & coverage
+  const diskUiHtml = fs.readFileSync(path.join(ROOT, 'relay', 'ui.html'), 'utf8');
+  const uiScriptBlocks = [...diskUiHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
+  const uiScriptCode = uiScriptBlocks.join('\n');
+  let uiScriptSyntaxOk = false;
+  try {
+    new vm.Script(uiScriptCode, { filename: 'relay/ui.html' });
+    uiScriptSyntaxOk = true;
+  } catch (syntaxErr) {
+    console.error('ui.html script syntax error:', syntaxErr);
+  }
+
+  const i18nStartIdx = uiScriptCode.indexOf('const I18N = {');
+  const i18nEndIdx = uiScriptCode.indexOf("if (typeof window !== 'undefined')", i18nStartIdx);
+  let parsedI18n = null;
+  if (i18nStartIdx >= 0 && i18nEndIdx > i18nStartIdx) {
+    const i18nCtx = {};
+    vm.createContext(i18nCtx);
+    vm.runInContext(uiScriptCode.slice(i18nStartIdx, i18nEndIdx) + '\nglobalThis.__GB_I18N = I18N;', i18nCtx);
+    parsedI18n = i18nCtx.__GB_I18N;
+  }
+  const enDict = (parsedI18n && parsedI18n.en) || {};
+  const zhDict = (parsedI18n && parsedI18n.zh) || {};
+  const enKeys = Object.keys(enDict);
+  const zhKeys = Object.keys(zhDict);
+  const enKeySet = new Set(enKeys);
+  const zhKeySet = new Set(zhKeys);
+  const onlyInEn = enKeys.filter((k) => !zhKeySet.has(k));
+  const onlyInZh = zhKeys.filter((k) => !enKeySet.has(k));
+  const emptyInEn = enKeys.filter((k) => typeof enDict[k] !== 'string' || enDict[k].trim() === '');
+  const emptyInZh = zhKeys.filter((k) => typeof zhDict[k] !== 'string' || zhDict[k].trim() === '');
+  const placeholderMismatches = enKeys.filter((k) => {
+    if (!zhKeySet.has(k)) return false;
+    const enVars = [...String(enDict[k]).matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort().join(',');
+    const zhVars = [...String(zhDict[k]).matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort().join(',');
+    return enVars !== zhVars;
+  });
+
+  const i18nAttrRegex = /\bdata-i18n(?:-(?:placeholder|title|aria-label|html))?="([^"]+)"/g;
+  const htmlI18nKeys = new Set();
+  for (const m of diskUiHtml.matchAll(i18nAttrRegex)) {
+    htmlI18nKeys.add(m[1]);
+  }
+  const tLiteralRegex = /\bt\(\s*(['"])([a-zA-Z0-9_.-]+)\1/g;
+  const scriptTKeys = new Set();
+  for (const m of uiScriptCode.matchAll(tLiteralRegex)) {
+    scriptTKeys.add(m[2]);
+  }
+  const referencedKeys = new Set([...htmlI18nKeys, ...scriptTKeys]);
+  const missingInEn = [...referencedKeys].filter((k) => !enKeySet.has(k));
+  const missingInZh = [...referencedKeys].filter((k) => !zhKeySet.has(k));
+
+  check(
+    uiScriptSyntaxOk &&
+    enKeys.length >= 80 &&
+    enKeys.length === zhKeys.length &&
+    onlyInEn.length === 0 &&
+    onlyInZh.length === 0 &&
+    emptyInEn.length === 0 &&
+    emptyInZh.length === 0 &&
+    placeholderMismatches.length === 0 &&
+    missingInEn.length === 0 &&
+    missingInZh.length === 0,
+    'relay/ui.html I18N dictionary passes vm.Script check with ' + enKeys.length + ' EN/zh keys, 100% key & {var} parity, zero empty values, and zero missing data-i18n*/t() keys',
+    {
+      uiScriptSyntaxOk,
+      enCount: enKeys.length,
+      zhCount: zhKeys.length,
+      onlyInEn,
+      onlyInZh,
+      emptyInEn,
+      emptyInZh,
+      placeholderMismatches,
+      missingInEn,
+      missingInZh,
+    },
+  );
+
+  // =========================================================================
+  // 5. Pluggable External (@webcodex) vs Built-in Workspace MCP Mode
+  // =========================================================================
+  console.log('\n--- 5. Pluggable External (@webcodex) vs Built-in Workspace MCP Mode ---');
+
+  // 5a. GET /connectors/detect safe auto-discovery (zero secret/token/header/env leaks)
+  const mockCursorDir = path.join(TMP_HOME_DIR, '.cursor');
+  fs.mkdirSync(mockCursorDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(mockCursorDir, 'mcp.json'),
+    JSON.stringify({
+      mcpServers: {
+        webcodex: {
+          url: 'http://leakuser:leakpass@127.0.0.1:' + RELAY_PORT + '/s/abcdef0123456789abcdef0123456789/mcp?token=LEAK_QUERY_TOKEN_777',
+          headers: { Authorization: 'Bearer SUPER_SECRET_HEADER_999' },
+          env: { WEBCODEX_SECRET: 'SUPER_SECRET_ENV_888' },
+        },
+        'gemini-bridge-worker': {
+          command: 'node',
+          args: ['mcp/server.mjs'],
+        },
+      },
+    }, null, 2),
+    'utf8',
+  );
+
+  const detectRes = await fetch(RELAY_BASE + '/connectors/detect');
+  const detectJson = await detectRes.json();
+  const detectRawStr = JSON.stringify(detectJson);
+  fs.rmSync(mockCursorDir, { recursive: true, force: true });
+
+  const detectedList = (detectJson && detectJson.data && detectJson.data.detected) || [];
+  const presetsList = (detectJson && detectJson.data && detectJson.data.presets) || [];
+  const webcodexEntry = detectedList.find((d) => d && d.name === 'webcodex');
+  check(
+    detectRes.status === 200 &&
+    detectJson.ok === true &&
+    Boolean(webcodexEntry) &&
+    webcodexEntry.mention === '@webcodex' &&
+    webcodexEntry.reachable === true &&
+    webcodexEntry.endpoint === 'http://127.0.0.1:' + RELAY_PORT + '/mcp' &&
+    !detectedList.some((d) => d && String(d.name).startsWith('gemini-bridge')) &&
+    presetsList.includes('@webcodex') &&
+    !detectRawStr.includes('leakuser') &&
+    !detectRawStr.includes('leakpass') &&
+    !detectRawStr.includes('abcdef0123456789abcdef0123456789') &&
+    !detectRawStr.includes('LEAK_QUERY_TOKEN_777') &&
+    !detectRawStr.includes('SUPER_SECRET_HEADER_999') &&
+    !detectRawStr.includes('SUPER_SECRET_ENV_888'),
+    'GET /connectors/detect detects @webcodex & live reachability while stripping credentials/tokens/headers/env',
+    detectJson,
+  );
+
+  // 5b. POST /config external mode + prefixScope: 'coding' normalization & scoping
+  const extCfgRes = await fetch(RELAY_BASE + '/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      workspaceMcpMode: 'external',
+      externalConnector: 'webcodex',
+      prefixScope: 'coding',
+    }),
+  });
+  const extCfgJson = await extCfgRes.json();
+  check(
+    extCfgRes.status === 200 &&
+    extCfgJson.ok === true &&
+    extCfgJson.data.workspaceMcpMode === 'external' &&
+    extCfgJson.data.externalConnector === '@webcodex' &&
+    extCfgJson.data.prefixScope === 'coding',
+    "POST /config normalizes externalConnector 'webcodex' -> '@webcodex' with workspaceMcpMode='external' & prefixScope='coding'",
+    extCfgJson,
+  );
+
+  // Pure Q&A task under prefixScope: 'coding' must stay clean (NO @webcodex prefix, NO execution contract)
+  const pureQaSub = await (await fetch(RELAY_BASE + '/tasks', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      prompt: 'Pure Q&A research question without coding flags',
+      provider: 'gemini',
+    }),
+  })).json();
+  await fetch(RELAY_BASE + '/tasks/' + encodeURIComponent(pureQaSub.data.taskId) + '/wait?timeoutMs=10000');
+  const pureQaSentPrompt = String((extAReceived[extAReceived.length - 1] && extAReceived[extAReceived.length - 1].payload && extAReceived[extAReceived.length - 1].payload.prompt) || '');
+  check(
+    !pureQaSentPrompt.includes('@webcodex') &&
+    !pureQaSentPrompt.includes('[Worker Execution Contract]') &&
+    pureQaSentPrompt.includes('Pure Q&A research question without coding flags'),
+    "prefixScope='coding' keeps pure Q&A tasks clean without @webcodex prefix or execution contract",
+    { pureQaSentPrompt },
+  );
+
+  // Coding task under external @webcodex mode gets @webcodex + sandbox-safe inline JSON contract + parsed resultJson
+  const extCodingSub = await (await fetch(RELAY_BASE + '/tasks', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      prompt: 'EXTERNAL_CONNECTOR_JSON_TEST update app module',
+      provider: 'gemini',
+      projectDir: WORKSPACE_DIR,
+      codingTask: true,
+    }),
+  })).json();
+  const extCodingWait = await (await fetch(
+    RELAY_BASE + '/tasks/' + encodeURIComponent(extCodingSub.data.taskId) + '/wait?timeoutMs=10000'
+  )).json();
+  const extCodingSentPrompt = String((extAReceived[extAReceived.length - 1] && extAReceived[extAReceived.length - 1].payload && extAReceived[extAReceived.length - 1].payload.prompt) || '');
+  const extCodingTask = extCodingWait.data || {};
+  check(
+    extCodingWait.ok === true &&
+    extCodingTask.status === 'done' &&
+    extCodingSentPrompt.startsWith('@webcodex\n[Worker Execution Contract]') &&
+    extCodingSentPrompt.includes('Target workspace: ' + WORKSPACE_DIR) &&
+    extCodingSentPrompt.includes('Use @webcodex MCP tools') &&
+    !extCodingSentPrompt.includes(STATE_DIR) &&
+    extCodingTask.resultJson &&
+    extCodingTask.resultJson.status === 'done' &&
+    extCodingTask.resultJson.summary === 'Completed via @webcodex external MCP',
+    'External @webcodex coding task prepends @webcodex + sandbox-safe contract (no out-of-project result path) and parses inline ```json summary into task.resultJson',
+    { extCodingSentPrompt, resultJson: extCodingTask.resultJson },
+  );
+
+  // Reset global config to builtin defaults, then verify MCP gemini_worker_submit + gemini_worker_followup persist connector & projectDir on worker
+  await fetch(RELAY_BASE + '/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      workspaceMcpMode: 'builtin',
+      externalConnector: '',
+      prefixScope: 'always',
+    }),
+  });
+
+  const mcpExtSubmit = await mcp.request('tools/call', {
+    name: 'gemini_worker_submit',
+    arguments: {
+      prompt: 'EXTERNAL_CONNECTOR_JSON_TEST turn 1 via MCP submit',
+      provider: 'gemini',
+      connector: '@webcodex',
+      projectDir: WORKSPACE_DIR,
+    },
+  }, 15000);
+  const mcpExtSubmitPayload = JSON.parse(
+    (mcpExtSubmit.result && mcpExtSubmit.result.content && mcpExtSubmit.result.content[0] && mcpExtSubmit.result.content[0].text) || '{}'
+  );
+  const extWorkerId = mcpExtSubmitPayload.workerId || (mcpExtSubmitPayload.data && mcpExtSubmitPayload.data.workerId);
+  const mcpTurn1SentPrompt = String((extAReceived[extAReceived.length - 1] && extAReceived[extAReceived.length - 1].payload && extAReceived[extAReceived.length - 1].payload.prompt) || '');
+
+  const mcpExtFollowup = await mcp.request('tools/call', {
+    name: 'gemini_worker_followup',
+    arguments: {
+      workerId: extWorkerId,
+      prompt: 'EXTERNAL_CONNECTOR_JSON_TEST turn 2 via MCP followup inheriting worker connector',
+    },
+  }, 15000);
+  const mcpExtFollowupPayload = JSON.parse(
+    (mcpExtFollowup.result && mcpExtFollowup.result.content && mcpExtFollowup.result.content[0] && mcpExtFollowup.result.content[0].text) || '{}'
+  );
+  const mcpTurn2SentPrompt = String((extAReceived[extAReceived.length - 1] && extAReceived[extAReceived.length - 1].payload && extAReceived[extAReceived.length - 1].payload.prompt) || '');
+  const followupResultJson = mcpExtFollowupPayload.resultJson || (mcpExtFollowupPayload.data && mcpExtFollowupPayload.data.resultJson);
+
+  check(
+    typeof extWorkerId === 'string' &&
+    extWorkerId.startsWith('w-') &&
+    mcpTurn1SentPrompt.startsWith('@webcodex\n[Worker Execution Contract]') &&
+    mcpTurn2SentPrompt.startsWith('@webcodex\n[Worker Execution Contract]') &&
+    mcpTurn2SentPrompt.includes('Target workspace: ' + WORKSPACE_DIR) &&
+    followupResultJson &&
+    followupResultJson.status === 'done' &&
+    followupResultJson.summary === 'Completed via @webcodex external MCP',
+    'MCP gemini_worker_submit (connector: @webcodex, projectDir) & gemini_worker_followup persist and reuse worker connector + projectDir with inline resultJson',
+    { extWorkerId, mcpTurn1SentPrompt, mcpTurn2SentPrompt, followupResultJson },
   );
 
   // 4f. package.json & CI workflow (.github/workflows/ci.yml or .github/ci.workflow.yml) validity

@@ -15,6 +15,11 @@
     .providers { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 10px; }
     .pill { font-size: 11px; padding: 2px 7px; border-radius: 999px; border: 1px solid #d0d7de; color: #6e7781; background: #f6f8fa; }
     .pill.active { border-color: #1f883d; color: #1a7f37; background: #dafbe1; font-weight: 600; }
+    .pool-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 6px; border: 1px solid #d0d7de; background: #f6f8fa; margin: 0 0 10px; }
+    .pool-text { font-size: 11px; color: #24292f; white-space: nowrap; }
+    button.mini { flex: none; padding: 4px 8px; font-size: 11px; border-radius: 5px; border: 1px solid #d0d7de; background: #fff; color: #24292f; cursor: pointer; }
+    button.mini:hover:not(:disabled) { background: #eef1f4; }
+    button.mini:disabled { opacity: 0.55; cursor: default; }
     label { display: block; font-size: 12px; color: #57606a; margin: 8px 0 3px; }
     input { width: 100%; box-sizing: border-box; padding: 6px 8px; font-size: 12px; border: 1px solid #d0d7de; border-radius: 6px; }
     .row { display: flex; gap: 8px; margin-top: 12px; }
@@ -31,18 +36,22 @@
   </div>
   <div class="status"><span id="dot" class="dot"></span><span id="statusText">正在检查中继连接…</span></div>
   <div id="providers" class="providers"></div>
-  <div id="quota" style="font-size: 11px; color: #57606a; margin: -2px 0 10px;"></div>
+  <div id="quota" style="font-size: 11px; color: #57606a; margin: -2px 0 8px;"></div>
+  <div class="pool-bar">
+    <span id="poolInfo" class="pool-text">Worker 标签页: 活跃 0 · 托管 0 / 6</span>
+    <button id="cleanIdleTabs" class="mini" type="button">清理空闲后台标签页</button>
+  </div>
   <label for="relayUrl">本地中继 WebSocket 地址（留空恢复自动发现）</label>
   <input id="relayUrl" type="text" spellcheck="false" placeholder="ws://127.0.0.1:8765/ws">
   <label for="relayToken">访问令牌（中继未设置 GB_TOKEN 时留空）</label>
   <input id="relayToken" type="password" spellcheck="false" placeholder="可选">
   <div class="row">
-    <button id="save" class="primary">保存并重连</button>
-    <button id="retry">立即重连</button>
+    <button id="save" class="primary" type="button">保存并重连</button>
+    <button id="retry" type="button">立即重连</button>
   </div>
   <div id="msg"></div>
   <div class="hint">
-    支持复用当前浏览器的 Gemini / ChatGPT / Claude / DeepSeek / Kimi / Grok 真实已登录标签页（支持多浏览器配置并发连接与自动故障转移）。数据只在本机回环地址上传输，不读取 Cookie。
+    支持多后台标签页并发池与前台标签页零抢占隔离，复用当前浏览器的 Gemini / ChatGPT / Claude / DeepSeek / Kimi / Grok 真实已登录会话（自动继承 /u/N/ 多账号）。数据仅在本机回环地址传输，不读取 Cookie。
   </div>
   <script src="popup.js"></script>
 </body>

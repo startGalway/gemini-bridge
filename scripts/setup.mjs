@@ -6,6 +6,8 @@
 //   node scripts/setup.mjs [--agent auto|antigravity|cursor|claude|codex|all|none]
 //                          [--prefix @workspace] [--connector <@name|builtin|none>]
 //                          [--prefix-scope <always|coding>] [--workspace <dir>] [--port 8765]
+//                          [--max-concurrency <1..8>] [--launch-browser] [--keepalive-browser]
+//                          [--browser auto|edge|chrome|chromium|brave]
 //                          [--daemon] [--generate-token] [--token <tok>]
 //                          [--install-runtime] [--target-home <dir>]
 //                          [--no-start] [--no-write-ext-defaults] [--json]
@@ -19,6 +21,7 @@ import process from 'node:process';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { installDaemon } from './daemon.mjs';
+import { createBrowserManager, SUPPORTED_BROWSER_PREFERENCES } from '../relay/browser.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -56,6 +59,11 @@ function parseArgs(argv) {
     workspaceExplicit: false,
     port: Number.isInteger(envPort) && envPort > 0 ? envPort : DEFAULT_PORT,
     portExplicit: false,
+    maxConcurrency: null,
+    launchBrowser: false,
+    keepaliveBrowser: false,
+    browser: '',
+    browserMinimized: null,
     startRelay: true,
     writeExtDefaults: true,
     daemon: false,
@@ -80,6 +88,18 @@ function parseArgs(argv) {
     else if (a === '--port') {
       opts.port = Number(next());
       opts.portExplicit = true;
+    } else if (a === '--max-concurrency') {
+      opts.maxConcurrency = Number(next());
+    } else if (a === '--launch-browser') {
+      opts.launchBrowser = true;
+    } else if (a === '--keepalive-browser') {
+      opts.keepaliveBrowser = true;
+    } else if (a === '--browser') {
+      opts.browser = String(next()).trim().toLowerCase();
+    } else if (a === '--minimized') {
+      opts.browserMinimized = true;
+    } else if (a === '--visible' || a === '--no-minimized') {
+      opts.browserMinimized = false;
     } else if (a === '--daemon') opts.daemon = true;
     else if (a === '--generate-token') opts.generateToken = true;
     else if (a === '--token') opts.token = String(next()).trim();
@@ -96,6 +116,8 @@ function parseArgs(argv) {
         '  node scripts/setup.mjs [--agent auto|antigravity|cursor|claude|codex|all|none]\n' +
         '                         [--prefix @workspace] [--connector <@name|builtin|none>]\n' +
         '                         [--prefix-scope <always|coding>] [--workspace <dir>] [--port 8765]\n' +
+        '                         [--max-concurrency <1..8>] [--launch-browser] [--keepalive-browser]\n' +
+        '                         [--browser auto|edge|chrome|chromium|brave]\n' +
         '                         [--daemon] [--generate-token] [--token <tok>]\n' +
         '                         [--install-runtime] [--target-home <dir>]\n' +
         '                         [--no-start] [--no-write-ext-defaults] [--json]\n'
@@ -105,6 +127,12 @@ function parseArgs(argv) {
   }
   if (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535) {
     throw new Error('Invalid --port value: ' + opts.port);
+  }
+  if (opts.maxConcurrency !== null && (!Number.isInteger(opts.maxConcurrency) || opts.maxConcurrency < 1 || opts.maxConcurrency > 8)) {
+    throw new Error('Invalid --max-concurrency value: ' + opts.maxConcurrency + ' (expected integer 1..8)');
+  }
+  if (opts.browser && !SUPPORTED_BROWSER_PREFERENCES.includes(opts.browser)) {
+    throw new Error('Invalid --browser value: ' + opts.browser + ' (expected ' + SUPPORTED_BROWSER_PREFERENCES.join(', ') + ')');
   }
   if (opts.prefixScope && opts.prefixScope !== 'always' && opts.prefixScope !== 'coding') {
     throw new Error('Invalid --prefix-scope value: ' + opts.prefixScope + ' (expected always or coding)');
@@ -310,7 +338,19 @@ async function patchRunningRelayConfig(baseUrl, token, patch) {
   }
 }
 
-function startRelayDetached({ rootDir, relayEntry, port, prefix, workspace, token, connectorConfig, prefixScope }) {
+function startRelayDetached({
+  rootDir,
+  relayEntry,
+  port,
+  prefix,
+  workspace,
+  token,
+  connectorConfig,
+  prefixScope,
+  maxConcurrency,
+  keepaliveBrowser,
+  browser,
+}) {
   const env = { ...process.env, GB_PORT: String(port) };
   if (prefix) env.GB_PROMPT_PREFIX = prefix;
   if (workspace) env.GB_WORKSPACE_DIR = workspace;
@@ -322,6 +362,16 @@ function startRelayDetached({ rootDir, relayEntry, port, prefix, workspace, toke
     }
   }
   if (prefixScope) env.GB_PREFIX_SCOPE = prefixScope;
+  if (maxConcurrency !== null && maxConcurrency !== undefined) {
+    env.GB_MAX_CONCURRENCY = String(maxConcurrency);
+  }
+  if (keepaliveBrowser) {
+    env.GB_WORKER_BROWSER_KEEPALIVE = '1';
+    env.GB_WORKER_BROWSER_AUTOLAUNCH = '1';
+  }
+  if (browser) {
+    env.GB_WORKER_BROWSER = browser;
+  }
   const child = spawn(process.execPath, [relayEntry], {
     cwd: rootDir,
     env,
@@ -331,6 +381,23 @@ function startRelayDetached({ rootDir, relayEntry, port, prefix, workspace, toke
   });
   child.unref();
   return child.pid;
+}
+
+async function startWorkerBrowserOnRelay(baseUrl, token, payload) {
+  try {
+    const headers = { 'content-type': 'application/json' };
+    if (token) headers['x-bridge-token'] = token;
+    const res = await fetch(baseUrl + '/worker-browser/start', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload || {}),
+      signal: AbortSignal.timeout(5000),
+    });
+    const json = await res.json();
+    return json && (json.data || json);
+  } catch (_) {
+    return null;
+  }
 }
 
 function mergeJsonMcpConfig(configPath, serverEntry) {
@@ -401,6 +468,31 @@ async function main() {
   if (opts.prefixScope) {
     configPatch.prefixScope = opts.prefixScope;
   }
+  if (opts.maxConcurrency !== null) {
+    configPatch.maxConcurrency = opts.maxConcurrency;
+  }
+  if (opts.keepaliveBrowser) {
+    configPatch.workerBrowserKeepAlive = true;
+    configPatch.workerBrowserAutoLaunch = true;
+  }
+  if (opts.browser) {
+    configPatch.workerBrowserPreferred = opts.browser;
+  }
+  if (opts.browserMinimized !== null) {
+    configPatch.workerBrowserMinimized = opts.browserMinimized;
+  }
+
+  // Write extension/relay-defaults.json BEFORE auto-launching browser so unpacked extension picks up chosenPort immediately
+  let extensionDefaultsWritten = false;
+  if (opts.writeExtDefaults) {
+    const wsRelayUrl = 'ws://127.0.0.1:' + chosenPort + '/ws';
+    fs.mkdirSync(path.dirname(activeExtDefaultsFile), { recursive: true });
+    const defaultsContent = relayToken
+      ? ('{ "relayUrl": ' + JSON.stringify(wsRelayUrl) + ', "relayToken": ' + JSON.stringify(relayToken) + ' }\n')
+      : ('{ "relayUrl": ' + JSON.stringify(wsRelayUrl) + ' }\n');
+    fs.writeFileSync(activeExtDefaultsFile, defaultsContent, 'utf8');
+    extensionDefaultsWritten = true;
+  }
 
   if (!status && opts.startRelay) {
     startedPid = startRelayDetached({
@@ -412,6 +504,9 @@ async function main() {
       token: relayToken,
       connectorConfig,
       prefixScope: opts.prefixScope,
+      maxConcurrency: opts.maxConcurrency,
+      keepaliveBrowser: opts.keepaliveBrowser,
+      browser: opts.browser,
     });
     for (let i = 0; i < 25; i++) {
       await sleep(200);
@@ -423,19 +518,30 @@ async function main() {
   if (status && Object.keys(configPatch).length > 0) {
     await patchRunningRelayConfig(baseUrl, relayToken, configPatch);
     status = (await fetchStatus(baseUrl, relayToken)) || status;
-  } else if (!status && (connectorConfig || opts.prefixScope)) {
+  } else if (!status && Object.keys(configPatch).length > 0) {
     persistStateSettingsOffline(activeRoot, configPatch);
   }
 
-  let extensionDefaultsWritten = false;
-  if (opts.writeExtDefaults) {
-    const wsRelayUrl = 'ws://127.0.0.1:' + chosenPort + '/ws';
-    fs.mkdirSync(path.dirname(activeExtDefaultsFile), { recursive: true });
-    const defaultsContent = relayToken
-      ? ('{ "relayUrl": ' + JSON.stringify(wsRelayUrl) + ', "relayToken": ' + JSON.stringify(relayToken) + ' }\n')
-      : ('{ "relayUrl": ' + JSON.stringify(wsRelayUrl) + ' }\n');
-    fs.writeFileSync(activeExtDefaultsFile, defaultsContent, 'utf8');
-    extensionDefaultsWritten = true;
+  let workerBrowserResult = null;
+  if (opts.launchBrowser || (opts.keepaliveBrowser && status)) {
+    const wbPayload = {
+      ...(opts.browser ? { browser: opts.browser } : {}),
+      minimized: opts.browserMinimized !== null ? opts.browserMinimized : true,
+      ...(opts.keepaliveBrowser ? { keepAlive: true } : {}),
+      openProviders: ['gemini'],
+    };
+    if (status) {
+      workerBrowserResult = await startWorkerBrowserOnRelay(baseUrl, relayToken, wbPayload);
+      for (let i = 0; i < 15; i++) {
+        await sleep(200);
+        const refreshed = await fetchStatus(baseUrl, relayToken);
+        if (refreshed) status = refreshed;
+        if (status && status.extensionConnected) break;
+      }
+    } else if (opts.launchBrowser) {
+      const mgr = createBrowserManager({ extensionDir: activeExtDir, port: chosenPort });
+      workerBrowserResult = await mgr.start(wbPayload);
+    }
   }
 
   let daemonResult = null;
@@ -532,6 +638,9 @@ async function main() {
     relayRunning: !!status,
     relayStartedPid: startedPid,
     relayVersion: status ? status.version : null,
+    maxConcurrency: (status && status.maxConcurrency) || opts.maxConcurrency || 3,
+    maxPoolTabs: (status && status.maxPoolTabs) || 6,
+    workerBrowser: workerBrowserResult || (status && status.workerBrowser) || null,
     extensionConnected: !!(status && status.extensionConnected),
     extensionVersion: (status && status.extension && status.extension.hello && status.extension.hello.version) || null,
     supportedProviders: (status && status.supportedProviders) || ['gemini', 'chatgpt', 'claude', 'deepseek', 'kimi', 'grok'],
@@ -584,7 +693,14 @@ async function main() {
     );
     if (daemonResult.hint) process.stdout.write('Daemon Hint  : ' + daemonResult.hint + '\n');
   }
-  process.stdout.write('Extension    : ' + (report.extensionConnected ? 'CONNECTED (v' + report.extensionVersion + ')' : 'NOT CONNECTED') + '\n');
+  process.stdout.write('Extension    : ' + (report.extensionConnected ? 'CONNECTED (v' + report.extensionVersion + ')' : 'NOT CONNECTED') + ' [maxConcurrency=' + report.maxConcurrency + ']\n');
+  if (report.workerBrowser && report.workerBrowser.running) {
+    process.stdout.write(
+      'WorkerBrowser: RUNNING (PID ' + report.workerBrowser.pid + ', ' +
+      (report.workerBrowser.browserName || report.workerBrowser.kind || 'browser') +
+      ', profile=' + report.workerBrowser.profileDir + ')\n'
+    );
+  }
   process.stdout.write('ExtensionDir : ' + activeExtDir + '\n');
   if (extensionDefaultsWritten) {
     process.stdout.write('ExtDefaults  : ' + activeExtDefaultsFile + ' (ws://127.0.0.1:' + chosenPort + '/ws)\n');

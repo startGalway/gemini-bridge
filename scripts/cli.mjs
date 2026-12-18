@@ -9,6 +9,14 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+import {
+  PROVIDER_URLS,
+  SUPPORTED_BROWSER_PREFERENCES,
+  resolveWorkerBrowser,
+  resolveWorkerBrowserProfileDir,
+  buildWorkerBrowserArgs,
+  createBrowserManager,
+} from '../relay/browser.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,22 +24,19 @@ const ROOT = path.resolve(__dirname, '..');
 const EXT_DIR = path.join(ROOT, 'extension');
 const VERSION = '0.5.1';
 
-const PROVIDER_URLS = {
-  gemini: 'https://gemini.google.com/app',
-  chatgpt: 'https://chatgpt.com/',
-  claude: 'https://claude.ai/new',
-  deepseek: 'https://chat.deepseek.com/',
-  kimi: 'https://www.kimi.com/',
-  grok: 'https://grok.com/',
-};
-
 const CANONICAL_RELAY_DEFAULTS = '{ "relayUrl": "ws://127.0.0.1:8765/ws" }\n';
 
 const HELP = `Gemini Bridge Unified CLI (v${VERSION})
 
 Usage:
   gemini-bridge setup [...args]
-      Run one-shot setup (port discovery, relay start, MCP registration, --daemon, --generate-token)
+      Run one-shot setup (port discovery, relay start, MCP registration, --daemon, --max-concurrency, --launch-browser, --keepalive-browser)
+
+  gemini-bridge browser <start|stop|status> [--browser auto|edge|chrome|chromium|brave]
+                                            [--minimized|--visible] [--keepalive|--no-keepalive]
+                                            [--provider gemini,chatgpt] [--profile-dir <dir>]
+                                            [--browser-bin <path>] [--dry-run] [--json]
+      Manage the Dedicated Worker Browser via the live relay /worker-browser/* API (with direct fallback)
 
   gemini-bridge plugin <install|uninstall|status> [...args]
       Install/uninstall Antigravity & Claude Code slash commands (/gb, /gb-gemini, /gb-chatgpt, /gb-research)
@@ -40,11 +45,12 @@ Usage:
   gemini-bridge daemon <install|uninstall|status> [...args]
       Install/uninstall user-level background relay service (systemd / LaunchAgents / Windows Startup)
 
-  gemini-bridge launch-browser [--provider gemini|chatgpt|claude|deepseek|kimi|grok]
-                               [--profile-dir <dir>] [--browser-bin <path>] [--port <port>]
+  gemini-bridge launch-browser [--browser auto|edge|chrome|chromium|brave]
+                               [--provider gemini|chatgpt|claude|deepseek|kimi|grok]
+                               [--minimized] [--profile-dir <dir>] [--browser-bin <path>] [--port <port>]
                                [--no-console] [--dry-run] [--json]
-      Launch Chrome/Edge/Chromium/Brave with a dedicated profile and --load-extension=<extensionDir>
-      (never passes --remote-debugging-port so Google/OpenAI login is never blocked)
+      Launch Edge/Chromium/Brave/Chrome with a dedicated profile, anti-throttling flags, and --load-extension
+      (never passes --remote-debugging-port, --enable-automation, or --headless)
 
   gemini-bridge pack-extension [--out <zipPath>] [--json]
       Build a clean Chrome/Edge extension .zip archive (forcing embedded relay-defaults.json to 8765)
@@ -255,100 +261,8 @@ function handlePackExtension(argv) {
 }
 
 // ============================================================================
-// Dedicated Browser Profile Launcher (Chrome / Edge / Chromium / Brave)
+// Dedicated Worker Browser Launcher & Live Relay Browser Supervisor CLI
 // ============================================================================
-
-function findExecutableInPath(names) {
-  const pathEnv = process.env.PATH || '';
-  const pathDirs = pathEnv.split(path.delimiter).filter(Boolean);
-  const isWin = process.platform === 'win32';
-  for (const name of names) {
-    for (const dir of pathDirs) {
-      const candidate = path.join(dir, isWin && !name.endsWith('.exe') ? (name + '.exe') : name);
-      try {
-        const st = fs.statSync(candidate);
-        if (st.isFile()) return candidate;
-      } catch (_) { /* continue */ }
-    }
-  }
-  return null;
-}
-
-function detectBrowserBinary(explicitBin) {
-  if (explicitBin) {
-    return { binary: explicitBin, found: fs.existsSync(explicitBin) };
-  }
-  if (process.env.GB_BROWSER_BIN) {
-    return { binary: process.env.GB_BROWSER_BIN, found: fs.existsSync(process.env.GB_BROWSER_BIN) };
-  }
-
-  const platform = process.platform;
-  if (platform === 'darwin') {
-    const macCandidates = [
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-      '/Applications/Chromium.app/Contents/MacOS/Chromium',
-      '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-      path.join(os.homedir(), 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
-    ];
-    for (const c of macCandidates) {
-      if (fs.existsSync(c)) return { binary: c, found: true };
-    }
-    const fromPath = findExecutableInPath(['google-chrome', 'chromium', 'microsoft-edge', 'brave']);
-    if (fromPath) return { binary: fromPath, found: true };
-    return { binary: macCandidates[0], found: false };
-  }
-
-  if (platform === 'win32') {
-    const prefixes = [
-      process.env.PROGRAMFILES,
-      process.env['PROGRAMFILES(X86)'],
-      process.env.LOCALAPPDATA,
-    ].filter(Boolean);
-    const suffixes = [
-      'Google\\Chrome\\Application\\chrome.exe',
-      'Microsoft\\Edge\\Application\\msedge.exe',
-      'Chromium\\Application\\chrome.exe',
-      'BraveSoftware\\Brave-Browser\\Application\\brave.exe',
-    ];
-    for (const pre of prefixes) {
-      for (const suf of suffixes) {
-        const full = path.join(pre, suf);
-        if (fs.existsSync(full)) return { binary: full, found: true };
-      }
-    }
-    const fromPath = findExecutableInPath(['chrome.exe', 'msedge.exe', 'brave.exe']);
-    if (fromPath) return { binary: fromPath, found: true };
-    return { binary: 'chrome.exe', found: false };
-  }
-
-  // Linux / BSD
-  const linuxAbs = [
-    '/usr/bin/google-chrome',
-    '/usr/bin/google-chrome-stable',
-    '/opt/google/chrome/chrome',
-    '/usr/bin/microsoft-edge',
-    '/usr/bin/microsoft-edge-stable',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/snap/bin/chromium',
-    '/usr/bin/brave-browser',
-  ];
-  for (const c of linuxAbs) {
-    if (fs.existsSync(c)) return { binary: c, found: true };
-  }
-  const fromPath = findExecutableInPath([
-    'google-chrome',
-    'google-chrome-stable',
-    'microsoft-edge',
-    'microsoft-edge-stable',
-    'chromium',
-    'chromium-browser',
-    'brave-browser',
-  ]);
-  if (fromPath) return { binary: fromPath, found: true };
-  return { binary: 'google-chrome', found: false };
-}
 
 function resolveConsoleBaseUrl(opts) {
   if (opts.relay) return String(opts.relay).replace(/\/+$/, '');
@@ -368,11 +282,30 @@ function resolveConsoleBaseUrl(opts) {
   return 'http://127.0.0.1:8765';
 }
 
-function handleLaunchBrowser(argv) {
+function resolveRelayAuthToken(explicitToken = '') {
+  if (explicitToken) return explicitToken;
+  if (process.env.GB_TOKEN && String(process.env.GB_TOKEN).trim()) {
+    return String(process.env.GB_TOKEN).trim();
+  }
+  try {
+    const defaultsFile = path.join(EXT_DIR, 'relay-defaults.json');
+    if (fs.existsSync(defaultsFile)) {
+      const parsed = JSON.parse(fs.readFileSync(defaultsFile, 'utf8'));
+      if (parsed && typeof parsed.relayToken === 'string' && parsed.relayToken.trim()) {
+        return parsed.relayToken.trim();
+      }
+    }
+  } catch (_) { /* ignore */ }
+  return '';
+}
+
+async function handleLaunchBrowser(argv) {
   const opts = {
+    browser: 'auto',
     provider: 'gemini',
     profileDir: '',
     browserBin: '',
+    minimized: false,
     port: null,
     relay: '',
     openConsole: true,
@@ -386,9 +319,12 @@ function handleLaunchBrowser(argv) {
       if (i + 1 >= argv.length) throw new Error('Missing value for ' + a);
       return argv[++i];
     };
-    if (a === '--provider') opts.provider = String(next()).trim().toLowerCase();
+    if (a === '--browser') opts.browser = String(next()).trim().toLowerCase();
+    else if (a === '--provider') opts.provider = String(next()).trim().toLowerCase();
     else if (a === '--profile-dir') opts.profileDir = path.resolve(next());
     else if (a === '--browser-bin') opts.browserBin = next();
+    else if (a === '--minimized') opts.minimized = true;
+    else if (a === '--no-minimized' || a === '--visible') opts.minimized = false;
     else if (a === '--port') opts.port = Number(next());
     else if (a === '--relay') opts.relay = next();
     else if (a === '--no-console') opts.openConsole = false;
@@ -396,8 +332,9 @@ function handleLaunchBrowser(argv) {
     else if (a === '--json') opts.json = true;
     else if (a === '-h' || a === '--help') {
       process.stdout.write(
-        'Usage: gemini-bridge launch-browser [--provider gemini|chatgpt|claude|deepseek|kimi|grok]\n' +
-        '                                    [--profile-dir <dir>] [--browser-bin <path>]\n' +
+        'Usage: gemini-bridge launch-browser [--browser auto|edge|chrome|chromium|brave]\n' +
+        '                                    [--provider gemini|chatgpt|claude|deepseek|kimi|grok]\n' +
+        '                                    [--minimized] [--profile-dir <dir>] [--browser-bin <path>]\n' +
         '                                    [--port <port>] [--no-console] [--dry-run] [--json]\n'
       );
       return;
@@ -406,27 +343,33 @@ function handleLaunchBrowser(argv) {
     }
   }
 
+  if (!SUPPORTED_BROWSER_PREFERENCES.includes(opts.browser)) {
+    throw new Error(
+      'Unsupported --browser: ' + opts.browser + ' (expected ' + SUPPORTED_BROWSER_PREFERENCES.join(', ') + ')'
+    );
+  }
   if (!Object.prototype.hasOwnProperty.call(PROVIDER_URLS, opts.provider)) {
     throw new Error(
       'Unsupported --provider: ' + opts.provider + ' (expected ' + Object.keys(PROVIDER_URLS).join(', ') + ')'
     );
   }
 
-  const home = process.env.HOME ? path.resolve(process.env.HOME) : os.homedir();
-  const profileDir = opts.profileDir || path.join(home, '.gemini-bridge', 'browser-profile');
-  const detected = detectBrowserBinary(opts.browserBin);
+  const profileDir = resolveWorkerBrowserProfileDir(opts.profileDir);
+  const detected = resolveWorkerBrowser(opts.browser, opts.browserBin);
   const providerUrl = PROVIDER_URLS[opts.provider];
-  const consoleUrl = resolveConsoleBaseUrl(opts) + '/';
+  const baseUrl = resolveConsoleBaseUrl(opts);
+  const consoleUrl = baseUrl + '/?workerBrowser=1';
 
-  // IMPORTANT: Never pass --remote-debugging-port or --enable-automation so Google/OpenAI login works cleanly.
-  const browserArgs = [
-    '--user-data-dir=' + profileDir,
-    '--load-extension=' + EXT_DIR,
-    '--no-first-run',
-    '--no-default-browser-check',
-  ];
-  if (opts.openConsole) browserArgs.push(consoleUrl);
-  browserArgs.push(providerUrl);
+  const startupUrls = [];
+  if (opts.openConsole) startupUrls.push(consoleUrl);
+  startupUrls.push(providerUrl);
+
+  const browserArgs = buildWorkerBrowserArgs({
+    profileDir,
+    extensionDir: EXT_DIR,
+    minimized: opts.minimized,
+    startupUrls,
+  });
 
   if (opts.dryRun) {
     const report = {
@@ -434,6 +377,9 @@ function handleLaunchBrowser(argv) {
       dryRun: true,
       browserFound: detected.found,
       binary: detected.binary,
+      kind: detected.kind,
+      browser: opts.browser,
+      minimized: opts.minimized,
       profileDir,
       extensionDir: EXT_DIR,
       provider: opts.provider,
@@ -451,40 +397,260 @@ function handleLaunchBrowser(argv) {
 
   if (!detected.found) {
     throw new Error(
-      'Could not find Chrome, Edge, Chromium, or Brave binary. Pass --browser-bin <path> or set GB_BROWSER_BIN.'
+      'Could not find Edge, Chromium, Brave, or Chrome binary. Pass --browser-bin <path> or set GB_BROWSER_BIN.'
     );
   }
 
-  fs.mkdirSync(profileDir, { recursive: true });
-  const child = spawn(detected.binary, browserArgs, {
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: false,
+  let parsedPort = opts.port || 8765;
+  try {
+    const u = new URL(baseUrl);
+    if (u.port) parsedPort = Number(u.port) || parsedPort;
+  } catch (_) { /* ignore */ }
+
+  const mgr = createBrowserManager({
+    extensionDir: EXT_DIR,
+    port: parsedPort,
   });
-  child.unref();
+  const started = await mgr.start({
+    preferred: opts.browser,
+    binary: opts.browserBin,
+    profileDir,
+    minimized: opts.minimized,
+    openConsole: opts.openConsole,
+    consoleUrl,
+    openProviders: [opts.provider],
+  });
+  if (!started.ok) {
+    throw new Error((started.error && started.error.message) || 'Failed to launch Worker Browser');
+  }
 
   const report = {
     ok: true,
     dryRun: false,
-    pid: child.pid || null,
-    binary: detected.binary,
+    alreadyRunning: !!started.alreadyRunning,
+    pid: started.pid || null,
+    binary: started.binary || detected.binary,
+    kind: started.kind || detected.kind,
+    browser: opts.browser,
+    minimized: opts.minimized,
     profileDir,
     extensionDir: EXT_DIR,
     provider: opts.provider,
     providerUrl,
     consoleUrl: opts.openConsole ? consoleUrl : null,
-    args: browserArgs,
+    args: started.args || browserArgs,
   };
   if (opts.json) {
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
   } else {
     process.stdout.write(
-      'Launched ' + detected.binary + ' (PID ' + report.pid + ')\n' +
+      (report.alreadyRunning ? 'Worker Browser already running: ' : 'Launched ') +
+      report.binary + ' (PID ' + report.pid + ', kind=' + report.kind + ')\n' +
       '  Profile   : ' + profileDir + '\n' +
       '  Extension : ' + EXT_DIR + '\n' +
+      '  Minimized : ' + report.minimized + '\n' +
       '  Provider  : ' + providerUrl + '\n'
     );
   }
+}
+
+async function callRelayBrowserApi(baseUrl, token, method, routePath, bodyObj = null) {
+  const headers = {};
+  if (token) headers['x-bridge-token'] = token;
+  if (method !== 'GET') headers['content-type'] = 'application/json';
+  const res = await fetch(baseUrl + routePath, {
+    method,
+    headers,
+    ...(method !== 'GET' ? { body: JSON.stringify(bodyObj || {}) } : {}),
+    signal: AbortSignal.timeout(8000),
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = text ? JSON.parse(text) : null; } catch (_) { /* ignore */ }
+  return { status: res.status, ok: res.ok, json };
+}
+
+async function handleBrowserCommand(argv) {
+  let action = 'status';
+  let idx = 0;
+  if (argv.length > 0 && !argv[0].startsWith('-')) {
+    action = argv[0].trim().toLowerCase();
+    idx = 1;
+  }
+  if (action === '-h' || action === '--help' || action === 'help') {
+    process.stdout.write(
+      'Usage: gemini-bridge browser <start|stop|status> [--browser auto|edge|chrome|chromium|brave]\n' +
+      '                                                 [--minimized|--visible] [--keepalive|--no-keepalive]\n' +
+      '                                                 [--provider gemini,chatgpt] [--profile-dir <dir>]\n' +
+      '                                                 [--browser-bin <path>] [--relay <url>] [--port <port>]\n' +
+      '                                                 [--token <tok>] [--direct] [--dry-run] [--json]\n'
+    );
+    return;
+  }
+  if (!['start', 'stop', 'status'].includes(action)) {
+    throw new Error('Unknown browser subcommand: ' + action + ' (expected start, stop, or status)');
+  }
+
+  const opts = {
+    browser: undefined,
+    browserBin: '',
+    profileDir: '',
+    providers: undefined,
+    minimized: undefined,
+    keepAlive: undefined,
+    openConsole: undefined,
+    disableKeepAlive: true,
+    dryRun: false,
+    direct: false,
+    port: null,
+    relay: '',
+    token: '',
+    json: false,
+  };
+
+  for (let i = idx; i < argv.length; i++) {
+    const a = argv[i];
+    const next = () => {
+      if (i + 1 >= argv.length) throw new Error('Missing value for ' + a);
+      return argv[++i];
+    };
+    if (a === '--browser') opts.browser = String(next()).trim().toLowerCase();
+    else if (a === '--browser-bin') opts.browserBin = next();
+    else if (a === '--profile-dir') opts.profileDir = path.resolve(next());
+    else if (a === '--provider' || a === '--open-providers') {
+      opts.providers = String(next()).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    } else if (a === '--minimized') opts.minimized = true;
+    else if (a === '--visible' || a === '--no-minimized') opts.minimized = false;
+    else if (a === '--keepalive') opts.keepAlive = true;
+    else if (a === '--no-keepalive') { opts.keepAlive = false; opts.disableKeepAlive = true; }
+    else if (a === '--keep-watchdog') opts.disableKeepAlive = false;
+    else if (a === '--open-console') opts.openConsole = true;
+    else if (a === '--no-console') opts.openConsole = false;
+    else if (a === '--dry-run') opts.dryRun = true;
+    else if (a === '--direct') opts.direct = true;
+    else if (a === '--port') opts.port = Number(next());
+    else if (a === '--relay') opts.relay = next();
+    else if (a === '--token') opts.token = String(next()).trim();
+    else if (a === '--json') opts.json = true;
+    else if (a === '-h' || a === '--help') {
+      await handleBrowserCommand(['--help']);
+      return;
+    } else {
+      throw new Error('Unknown option for browser ' + action + ': ' + a);
+    }
+  }
+
+  if (opts.browser !== undefined && !SUPPORTED_BROWSER_PREFERENCES.includes(opts.browser)) {
+    throw new Error('Unsupported --browser: ' + opts.browser + ' (expected ' + SUPPORTED_BROWSER_PREFERENCES.join(', ') + ')');
+  }
+
+  const baseUrl = resolveConsoleBaseUrl(opts);
+  const token = resolveRelayAuthToken(opts.token);
+  let parsedPort = opts.port || 8765;
+  try {
+    const u = new URL(baseUrl);
+    if (u.port) parsedPort = Number(u.port) || parsedPort;
+  } catch (_) { /* ignore */ }
+
+  let data = null;
+  let source = 'relay';
+
+  if (!opts.direct) {
+    try {
+      if (action === 'status') {
+        const resp = await callRelayBrowserApi(baseUrl, token, 'GET', '/worker-browser/status');
+        if (resp.json && resp.json.ok) {
+          data = resp.json.data || resp.json;
+        } else if (resp.status === 401 || resp.status === 403) {
+          throw new Error((resp.json && resp.json.error && resp.json.error.message) || ('Relay HTTP ' + resp.status));
+        }
+      } else if (action === 'start') {
+        const payload = {
+          ...(opts.browser !== undefined ? { browser: opts.browser } : {}),
+          ...(opts.browserBin ? { binary: opts.browserBin } : {}),
+          ...(opts.profileDir ? { profileDir: opts.profileDir } : {}),
+          ...(opts.minimized !== undefined ? { minimized: opts.minimized } : {}),
+          ...(opts.keepAlive !== undefined ? { keepAlive: opts.keepAlive } : {}),
+          ...(opts.providers !== undefined ? { openProviders: opts.providers } : {}),
+          ...(opts.openConsole !== undefined ? { openConsole: opts.openConsole } : {}),
+          ...(opts.dryRun ? { dryRun: true } : {}),
+        };
+        const resp = await callRelayBrowserApi(baseUrl, token, 'POST', '/worker-browser/start', payload);
+        if (resp.json && resp.json.ok) {
+          data = resp.json.data || resp.json;
+        } else if (resp.json && resp.json.error) {
+          throw new Error(resp.json.error.message || ('Relay HTTP ' + resp.status));
+        }
+      } else if (action === 'stop') {
+        const resp = await callRelayBrowserApi(baseUrl, token, 'POST', '/worker-browser/stop', {
+          disableKeepAlive: opts.disableKeepAlive,
+        });
+        if (resp.json && resp.json.ok) {
+          data = resp.json.data || resp.json;
+        } else if (resp.json && resp.json.error) {
+          throw new Error(resp.json.error.message || ('Relay HTTP ' + resp.status));
+        }
+      }
+    } catch (e) {
+      const code = (e && e.cause && e.cause.code) || (e && e.code) || '';
+      const msg = String((e && e.message) || e);
+      const isConnErr = code === 'ECONNREFUSED' || /fetch failed|ECONNREFUSED|ETIMEDOUT|TimeoutError/i.test(msg);
+      if (!isConnErr) throw e;
+    }
+  }
+
+  if (!data) {
+    source = 'direct';
+    const mgr = createBrowserManager({
+      extensionDir: EXT_DIR,
+      port: parsedPort,
+      getSettings: () => ({
+        workerBrowserPreferred: opts.browser || 'auto',
+        workerBrowserMinimized: opts.minimized !== undefined ? opts.minimized : true,
+        workerBrowserKeepAlive: Boolean(opts.keepAlive),
+        workerBrowserProfileDir: opts.profileDir || '',
+      }),
+    });
+    if (action === 'status') {
+      data = mgr.getStatus();
+    } else if (action === 'start') {
+      const res = await mgr.start({
+        preferred: opts.browser || 'auto',
+        binary: opts.browserBin,
+        profileDir: opts.profileDir,
+        minimized: opts.minimized !== undefined ? opts.minimized : true,
+        keepAlive: Boolean(opts.keepAlive),
+        openProviders: opts.providers,
+        openConsole: opts.openConsole,
+        dryRun: opts.dryRun,
+      });
+      if (!res.ok) {
+        throw new Error((res.error && res.error.message) || 'Failed to start Worker Browser');
+      }
+      data = res;
+    } else if (action === 'stop') {
+      data = await mgr.stop({ disableKeepAlive: opts.disableKeepAlive });
+    }
+  }
+
+  const out = { ok: true, action, source, relayUrl: baseUrl, ...data };
+  if (opts.json) {
+    process.stdout.write(JSON.stringify(out, null, 2) + '\n');
+    return;
+  }
+
+  if (opts.dryRun && Array.isArray(out.args)) {
+    process.stdout.write('Dry-run Worker Browser (' + (out.kind || 'auto') + '):\n  ' + out.binary + ' ' + out.args.join(' ') + '\n');
+    return;
+  }
+
+  process.stdout.write(
+    `Worker Browser [${action.toUpperCase()} via ${source}]\n` +
+    `  State     : ${out.running ? `RUNNING (PID ${out.pid})` : 'STOPPED'}\n` +
+    `  Browser   : ${out.browserName || out.kind || 'auto'} (${out.binary || 'not found'})\n` +
+    `  Profile   : ${out.profileDir}\n` +
+    `  Minimized : ${Boolean(out.minimized)} | KeepAlive: ${Boolean(out.keepAlive)}\n`
+  );
 }
 
 // ============================================================================
@@ -538,7 +704,12 @@ async function main() {
   }
 
   if (cmd === 'launch-browser') {
-    handleLaunchBrowser(rest);
+    await handleLaunchBrowser(rest);
+    return;
+  }
+
+  if (cmd === 'browser') {
+    await handleBrowserCommand(rest);
     return;
   }
 

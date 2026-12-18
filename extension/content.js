@@ -3236,43 +3236,67 @@
       throw new BridgeError(preIssue.code, preIssue.message, preIssue.data);
     }
 
-    // 1) If a previous generation is still running, wait for it to finish.
+    // 1) Never block 180s on a busy human tab: fail fast if another generation is active.
     {
+      const isFreshOrIsolated = !!(payload && (payload._freshTab === true || payload.isolateTab === true));
+      const maxBusyWaitMs = isFreshOrIsolated ? 2500 : Math.min(timeoutMs, 8000);
       const waitStart = now();
       while (findStopButtons().length > 0) {
-        if (now() - waitStart > Math.min(timeoutMs, 180000)) {
-          throw new BridgeError('BUSY', '页面正在生成上一条回复，等待超时');
+        if (now() - waitStart > maxBusyWaitMs) {
+          throw new BridgeError('BUSY', '页面正在生成上一条回复，拒绝抢占忙碌标签页', {
+            provider: currentProvider(),
+            url: location.href,
+            isGenerating: true,
+          });
         }
-        await sleep(300);
+        await sleep(250);
       }
     }
 
     // 2) Optionally start a fresh chat so previous context does not pollute the answer.
+    // When running in a brand-new tab opened at /app or /new (payload._freshTab === true),
+    // skip redundant "发起新对话" click if the editor is already empty and responseCount === 0.
     let newChatClicked = false;
     if (newChat) {
-      let btn = null;
-      const waitBtnStart = now();
-      while (now() - waitBtnStart < 2500) {
-        const list = findNewChatButtons();
-        if (list.length) { btn = list[0]; break; }
-        if (findEditor()) break;
-        await sleep(200);
-      }
-      if (btn) {
-        const before = getResponseElements();
-        try {
-          btn.click();
-          newChatClicked = true;
-        } catch (_) { /* ignore */ }
-        const start = now();
-        while (now() - start < 6000) {
-          await sleep(200);
-          const cur = getResponseElements();
-          const ed = findEditor();
-          const reset = before.length === 0 || cur.length === 0 || cur[0] !== before[0];
-          if (reset && ed && isEditorEmpty(ed)) break;
+      let skipRedundantNewChat = false;
+      if (payload && payload._freshTab === true) {
+        const mountStart = now();
+        while (!findEditor() && now() - mountStart < 4000) {
+          const blocking = classifyPageBlockingIssue();
+          if (blocking && (blocking.code === 'CAPTCHA_REQUIRED' || blocking.code === 'AUTH_REQUIRED')) break;
+          await sleep(180);
         }
-        await sleep(randInt(250, 600));
+        const freshEd = findEditor();
+        const responseCount = getResponseElements().length;
+        if (freshEd && isEditorEmpty(freshEd) && responseCount === 0) {
+          skipRedundantNewChat = true;
+        }
+      }
+      if (!skipRedundantNewChat) {
+        let btn = null;
+        const waitBtnStart = now();
+        while (now() - waitBtnStart < 2500) {
+          const list = findNewChatButtons();
+          if (list.length) { btn = list[0]; break; }
+          if (findEditor()) break;
+          await sleep(200);
+        }
+        if (btn) {
+          const before = getResponseElements();
+          try {
+            btn.click();
+            newChatClicked = true;
+          } catch (_) { /* ignore */ }
+          const start = now();
+          while (now() - start < 6000) {
+            await sleep(200);
+            const cur = getResponseElements();
+            const ed = findEditor();
+            const reset = before.length === 0 || cur.length === 0 || cur[0] !== before[0];
+            if (reset && ed && isEditorEmpty(ed)) break;
+          }
+          await sleep(randInt(250, 600));
+        }
       }
     }
 
@@ -3377,6 +3401,17 @@
       throw new BridgeError('SEND_FAILED', '未能确认消息已发出（发送按钮不可用或页面结构已变化）', {
         provider: currentProvider(), clicked, enterTried, insertMethod: insertInfo.method, probe: probe(),
       });
+    }
+
+    // 6.5) Two-stage launch signal: notify background.js immediately upon prompt submission
+    // so it releases the per-provider launch gate while this tab continues generating in parallel.
+    {
+      const provider = currentProvider();
+      try {
+        Promise.resolve(
+          chrome.runtime.sendMessage({ type: 'gb-ask-submitted', cmdId, provider, url: location.href }),
+        ).catch(() => {});
+      } catch (_) { /* ignore */ }
     }
 
     // 7) Wait for the new response to appear, stream telemetry, handle cards, and settle.
@@ -3598,7 +3633,17 @@
     const { id, cmd, payload } = msg;
     let p;
     if (cmd === 'ping') {
-      p = Promise.resolve({ pong: true, t: now(), url: location.href, provider: currentProvider(), version: '0.5.1' });
+      const provider = currentProvider();
+      p = Promise.resolve({
+        ok: true,
+        pong: true,
+        t: now(),
+        url: location.href,
+        provider,
+        version: '0.5.1',
+        isGenerating: findStopButtons().length > 0,
+        hasEditor: Boolean(findEditor()),
+      });
     } else if (cmd === 'probe') {
       if (payload && (payload.probeModelMenu || payload.probeModels)) {
         p = enqueueExclusive(async () => {

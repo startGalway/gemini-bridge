@@ -593,6 +593,120 @@
       align-items: center;
     }
 
+    .session-pool-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      padding-top: 4px;
+      border-top: 1px dashed rgba(50, 68, 99, 0.55);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .badge-pool {
+      background: rgba(16, 185, 129, 0.15);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      color: var(--green);
+      text-transform: none;
+    }
+
+    /* Dedicated Worker Browser & Multi-Tab Pool Panel */
+    .wb-panel {
+      background: linear-gradient(180deg, rgba(14, 165, 233, 0.06) 0%, var(--bg-card) 100%);
+      border-color: rgba(56, 189, 248, 0.32);
+    }
+
+    .wb-metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    @media (max-width: 860px) {
+      .wb-metrics-grid { grid-template-columns: 1fr; }
+    }
+
+    .wb-metric-box {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 11px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .wb-metric-label {
+      font-size: 11px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: 0.45px;
+      color: var(--text-muted);
+    }
+
+    .wb-metric-val {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    .wb-metric-val code {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #bae6fd;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 100%;
+    }
+
+    .wb-controls-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+    }
+
+    .wb-controls-left {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .wb-controls-left select {
+      width: auto;
+      min-width: 210px;
+      padding: 6px 10px;
+      font-size: 12.5px;
+    }
+
+    .wb-safety-note {
+      margin-top: 10px;
+      padding: 7px 11px;
+      border-radius: var(--radius-sm);
+      background: rgba(52, 211, 153, 0.07);
+      border: 1px solid rgba(52, 211, 153, 0.24);
+      font-size: 11.5px;
+      color: #a7f3d0;
+      line-height: 1.45;
+    }
+
     /* Two-column main grid */
     .grid-2 {
       display: grid;
@@ -1181,6 +1295,85 @@
       </div>
     </section>
 
+    <!-- Dedicated Managed Worker Browser & Multi-Tab Concurrency Panel -->
+    <section class="panel wb-panel" id="workerBrowserPanel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">
+            <span data-i18n="wb.title">Dedicated Worker Browser &amp; Multi-Tab Pool</span>
+            <span class="pill offline" id="wbStatusPill" style="padding: 2px 10px; font-size: 11px;">
+              <span class="dot"></span>
+              <span id="wbStatusText" data-i18n="wb.stateStopped">STOPPED</span>
+            </span>
+          </h2>
+          <p class="panel-desc" data-i18n="wb.desc">Isolated background Edge/Chromium worker profile with 24/7 watchdog keepalive and parallel background tab slots.</p>
+        </div>
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+          <button type="button" class="btn-primary" id="wbStartBtn" data-i18n="wb.startBtn">Launch Worker Browser</button>
+          <button type="button" class="btn-success" id="wbLoginBtn" title="Open a visible (non-minimized) Worker Browser window on Gemini &amp; ChatGPT to sign in once" data-i18n-title="wb.loginBtnTitle" data-i18n="wb.loginBtn">Open Login Window</button>
+          <button type="button" class="btn-danger" id="wbStopBtn" data-i18n="wb.stopBtn">Stop Browser</button>
+          <button type="button" id="wbCloseIdleTabsBtn" data-i18n="wb.closeIdleTabsBtn">Recycle Idle Tabs</button>
+        </div>
+      </div>
+
+      <div class="wb-metrics-grid">
+        <div class="wb-metric-box">
+          <div class="wb-metric-label" data-i18n="wb.metricEngineLabel">Browser Engine</div>
+          <div class="wb-metric-val" id="wbDetectedEngine">Edge / Chromium (auto)</div>
+          <div class="card-meta" id="wbBinaryMeta">Auto-detect (Edge → Chromium → Brave → Chrome)</div>
+        </div>
+
+        <div class="wb-metric-box">
+          <div class="wb-metric-label" data-i18n="wb.metricProfileLabel">Isolated Profile Path</div>
+          <div class="wb-metric-val"><code id="wbProfilePath" title="~/.gemini-bridge/browser-profile">~/.gemini-bridge/browser-profile</code></div>
+          <div class="card-meta" id="wbProfileMeta" data-i18n="wb.profileReadyFirstLaunch">Created on first launch · Daily browser isolated</div>
+        </div>
+
+        <div class="wb-metric-box">
+          <div class="wb-metric-label" data-i18n="wb.metricSlotsLabel">Concurrency Slots</div>
+          <div class="wb-metric-val"><span id="wbSlotsVal">0 / 3 active</span></div>
+          <div class="progress-track">
+            <div class="progress-fill" id="wbSlotsBar"></div>
+          </div>
+          <div class="card-meta" id="wbPoolTabsMeta">Pool tabs: 0 managed (0 busy · cap 6)</div>
+        </div>
+      </div>
+
+      <div class="wb-controls-bar">
+        <div class="wb-controls-left">
+          <label for="wbBrowserSelect" style="font-size: 12px; font-weight: 600; color: var(--text-muted);" data-i18n="wb.browserSelectLabel">Browser Engine</label>
+          <select id="wbBrowserSelect" aria-label="Preferred Worker Browser Engine" data-i18n-aria-label="wb.browserSelectAria">
+            <option value="auto" data-i18n="wb.optAuto">Auto (Prefer Edge/Chromium)</option>
+            <option value="edge" data-i18n="wb.optEdge">Microsoft Edge</option>
+            <option value="chrome" data-i18n="wb.optChrome">Google Chrome</option>
+            <option value="chromium" data-i18n="wb.optChromium">Chromium</option>
+            <option value="brave" data-i18n="wb.optBrave">Brave</option>
+          </select>
+
+          <label class="toggle-label">
+            <input type="checkbox" id="wbMinimizedChk" checked />
+            <span data-i18n="wb.minimizedLabel">Start Minimized</span>
+          </label>
+
+          <label class="toggle-label">
+            <input type="checkbox" id="wbKeepAliveChk" />
+            <span data-i18n="wb.keepAliveLabel">24/7 Auto-Keepalive Watchdog</span>
+          </label>
+
+          <label class="toggle-label">
+            <input type="checkbox" id="wbAutoLaunchChk" />
+            <span data-i18n="wb.autoLaunchLabel">Auto-Launch on Task</span>
+          </label>
+        </div>
+        <span class="inline-msg" id="wbMsg"></span>
+      </div>
+
+      <div class="wb-safety-note">
+        <strong data-i18n="wb.safetyNoteTitle">Login &amp; Anti-Bot Safety:</strong>
+        <span data-i18n="wb.safetyNoteBody">Launches an isolated --user-data-dir profile with --load-extension and strictly WITHOUT CDP (--remote-debugging-port), --enable-automation, or --headless—isolating your daily browser while passing Google &amp; Cloudflare login cleanly.</span>
+      </div>
+    </section>
+
     <!-- Multi-Session Browser Extension Pool -->
     <section class="panel" id="extSessionsPanel" style="padding: 14px 18px;">
       <div class="panel-header" style="margin-bottom: 10px;">
@@ -1233,6 +1426,22 @@
                   <span class="field-hint" data-i18n="config.jitterHint">0..jitter</span>
                 </label>
                 <input type="number" id="cfgJitter" min="0" max="3600000" step="100" />
+              </div>
+
+              <div class="field">
+                <label for="cfgMaxConcurrency">
+                  <span data-i18n="config.maxConcurrencyLabel">Max Concurrent Tabs</span>
+                  <span class="field-hint" data-i18n="config.maxConcurrencyHint">1..8 parallel slots (default 3)</span>
+                </label>
+                <input type="number" id="cfgMaxConcurrency" min="1" max="8" step="1" value="3" />
+              </div>
+
+              <div class="field">
+                <label for="cfgMaxPoolTabs">
+                  <span data-i18n="config.maxPoolTabsLabel">Max Background Pool Tabs</span>
+                  <span class="field-hint" data-i18n="config.maxPoolTabsHint">1..12 LRU tabs (default 6)</span>
+                </label>
+                <input type="number" id="cfgMaxPoolTabs" min="1" max="12" step="1" value="6" />
               </div>
 
               <div class="field">
@@ -1957,6 +2166,7 @@
           'cards.queuedCount': '{count} queued',
           'cards.queueMetaIdle': 'Active: idle · Completed: {completed}',
           'cards.queueMetaTask': 'Active: task {taskId} · Completed: {completed}',
+          'cards.queueMetaConcurrent': 'Active: {inFlight}/{max} tasks · Completed: {completed}',
           'cards.queueMetaCmd': 'Active: {cmd} · Completed: {completed}',
           'cards.providersLabel': 'Supported Providers',
           'cards.workersMeta': 'Workers: {workers} · Prefix: {prefix}',
@@ -1966,6 +2176,12 @@
           'sessions.emptySuffix': 'in Chrome or Edge.',
           'sessions.noTabs': 'no open provider tabs reported',
           'sessions.connectedAt': 'connected {time}',
+          'sessions.tabPoolBadge': 'tabPool',
+          'sessions.tabPoolTitle': 'Multi-tab concurrent worker pool enabled',
+          'sessions.serialBadge': 'serial',
+          'sessions.serialTitle': 'Legacy single-concurrency session',
+          'sessions.slotsStat': 'Slots: {active} / {max}',
+          'sessions.poolTabsStat': 'Tabs: {busy} busy / {managed} pool',
           'config.title': 'Relay & Prefix Config',
           'config.descPrefix': 'Hot-updated and persisted in',
           'config.descSuffix': 'without restarting relay.',
@@ -1977,6 +2193,10 @@
           'config.minIntervalHint': 'Cooldown',
           'config.jitterLabel': 'Random Jitter (ms)',
           'config.jitterHint': '0..jitter',
+          'config.maxConcurrencyLabel': 'Max Concurrent Tabs',
+          'config.maxConcurrencyHint': '1..8 parallel slots (default 3)',
+          'config.maxPoolTabsLabel': 'Max Background Pool Tabs',
+          'config.maxPoolTabsHint': '1..12 LRU tabs (default 6)',
           'config.dailyLimitLabel': 'Daily Limit',
           'config.dailyLimitHint': '0 = unlimited',
           'config.remotePortLabel': 'Workspace MCP Port',
@@ -2336,7 +2556,52 @@
           'toast.submitFailed': 'Submit failed: {error}',
           'toast.taskQueued': 'Task queued: {taskId}',
           'toast.taskCancelled': 'Cancelled {taskId}',
-          'toast.cancelFailed': 'Cancel failed: {error}'
+          'toast.cancelFailed': 'Cancel failed: {error}',
+          'wb.title': 'Dedicated Worker Browser & Multi-Tab Pool',
+          'wb.desc': 'Isolated background Edge/Chromium worker profile with 24/7 watchdog keepalive and parallel background tab slots.',
+          'wb.stateRunningPid': 'RUNNING (PID {pid})',
+          'wb.stateRunning': 'RUNNING',
+          'wb.stateStopped': 'STOPPED',
+          'wb.startBtn': 'Launch Worker Browser',
+          'wb.startingBtn': 'Launching...',
+          'wb.loginBtn': 'Open Login Window',
+          'wb.loginBtnTitle': 'Open a visible (non-minimized) Worker Browser window on Gemini & ChatGPT to sign in once',
+          'wb.stopBtn': 'Stop Browser',
+          'wb.stoppingBtn': 'Stopping...',
+          'wb.closeIdleTabsBtn': 'Recycle Idle Tabs',
+          'wb.metricEngineLabel': 'Browser Engine',
+          'wb.noBrowserFound': 'No supported browser detected',
+          'wb.availableEngines': 'Available: {list}',
+          'wb.autoDetectHint': 'Auto-detect (Edge → Chromium → Brave → Chrome)',
+          'wb.restartsSuffix': ' · Restarts: {count}',
+          'wb.metricProfileLabel': 'Isolated Profile Path',
+          'wb.profileInitialized': 'Initialized · Daily browser isolated',
+          'wb.profileReadyFirstLaunch': 'Created on first launch · Daily browser isolated',
+          'wb.metricSlotsLabel': 'Concurrency Slots',
+          'wb.slotsActiveValue': '{inFlight} / {max} active',
+          'wb.poolTabsMeta': 'Pool tabs: {managed} managed ({busy} busy · cap {maxPool})',
+          'wb.browserSelectLabel': 'Browser Engine',
+          'wb.browserSelectAria': 'Preferred Worker Browser Engine',
+          'wb.optAuto': 'Auto (Prefer Edge/Chromium)',
+          'wb.optEdge': 'Microsoft Edge',
+          'wb.optChrome': 'Google Chrome',
+          'wb.optChromium': 'Chromium',
+          'wb.optBrave': 'Brave',
+          'wb.minimizedLabel': 'Start Minimized',
+          'wb.keepAliveLabel': '24/7 Auto-Keepalive Watchdog',
+          'wb.autoLaunchLabel': 'Auto-Launch on Task',
+          'wb.safetyNoteTitle': 'Login & Anti-Bot Safety:',
+          'wb.safetyNoteBody': 'Launches an isolated --user-data-dir profile with --load-extension and strictly WITHOUT CDP (--remote-debugging-port), --enable-automation, or --headless—isolating your daily browser while passing Google & Cloudflare login cleanly.',
+          'wb.msgSavedPrefs': 'Worker Browser preferences saved',
+          'wb.msgStarted': 'Worker Browser running (PID {pid})',
+          'wb.msgLoginOpened': 'Opened visible login window (PID {pid}) — sign into Gemini / ChatGPT once',
+          'wb.msgStopped': 'Worker Browser stopped',
+          'wb.msgRecycledTabs': 'Recycled idle background pool tabs',
+          'toast.wbStarted': 'Worker Browser launched ({kind})',
+          'toast.wbLoginOpened': 'Visible Worker Browser login window opened',
+          'toast.wbStopped': 'Worker Browser stopped & keepalive disabled',
+          'toast.wbTabsRecycled': 'Recycled idle background tabs',
+          'toast.wbActionFailed': 'Worker Browser error: {error}'
         },
         zh: {
           'app.title': 'Gemini Bridge v{version} — 本地中继管理控制台',
@@ -2395,6 +2660,7 @@
           'cards.queuedCount': '{count} 个排队中',
           'cards.queueMetaIdle': '当前：空闲 · 已完成：{completed}',
           'cards.queueMetaTask': '当前：任务 {taskId} · 已完成：{completed}',
+          'cards.queueMetaConcurrent': '当前：{inFlight}/{max} 个并发任务 · 已完成：{completed}',
           'cards.queueMetaCmd': '当前：{cmd} · 已完成：{completed}',
           'cards.providersLabel': '支持的模型平台',
           'cards.workersMeta': 'Worker 数：{workers} · 前缀：{prefix}',
@@ -2404,6 +2670,12 @@
           'sessions.emptySuffix': '扩展目录。',
           'sessions.noTabs': '未检测到已打开的模型平台标签页',
           'sessions.connectedAt': '连接于 {time}',
+          'sessions.tabPoolBadge': '多标签池 (tabPool)',
+          'sessions.tabPoolTitle': '已启用多标签页并发 Worker 连接池',
+          'sessions.serialBadge': '单并发串行',
+          'sessions.serialTitle': '传统单并发串行会话',
+          'sessions.slotsStat': '并发槽位：{active} / {max}',
+          'sessions.poolTabsStat': '标签页：{busy} 繁忙 / {managed} 池托管',
           'config.title': '中继限频与前缀热配置',
           'config.descPrefix': '热更新并持久化至',
           'config.descSuffix': '，无需重启中继服务。',
@@ -2415,6 +2687,10 @@
           'config.minIntervalHint': '冷却间隔',
           'config.jitterLabel': '随机抖动上限 (ms)',
           'config.jitterHint': '0..随机抖动',
+          'config.maxConcurrencyLabel': '最大并发标签页槽位数',
+          'config.maxConcurrencyHint': '1..8 并发槽位（默认 3）',
+          'config.maxPoolTabsLabel': '后台标签池上限',
+          'config.maxPoolTabsHint': '1..12 LRU 自动回收上限（默认 6）',
           'config.dailyLimitLabel': '每日调用上限',
           'config.dailyLimitHint': '0 = 不限制',
           'config.remotePortLabel': '工作区 MCP 端口',
@@ -2774,7 +3050,52 @@
           'toast.submitFailed': '提交任务失败：{error}',
           'toast.taskQueued': '任务已入队：{taskId}',
           'toast.taskCancelled': '已取消任务 {taskId}',
-          'toast.cancelFailed': '取消任务失败：{error}'
+          'toast.cancelFailed': '取消任务失败：{error}',
+          'wb.title': '专属托管 Worker 浏览器与多标签并发池',
+          'wb.desc': '独立隔离的后台 Edge/Chromium 专属配置目录，支持 7×24 守护保活与多标签页真并发任务调度。',
+          'wb.stateRunningPid': '运行中 (PID {pid})',
+          'wb.stateRunning': '运行中',
+          'wb.stateStopped': '未启动',
+          'wb.startBtn': '启动专属浏览器',
+          'wb.startingBtn': '正在启动...',
+          'wb.loginBtn': '打开可视登录窗口',
+          'wb.loginBtnTitle': '弹出可视（非最小化）的专属浏览器窗口并打开 Gemini 与 ChatGPT，方便首次扫码或登录账号',
+          'wb.stopBtn': '停止浏览器',
+          'wb.stoppingBtn': '正在停止...',
+          'wb.closeIdleTabsBtn': '回收空闲后台标签',
+          'wb.metricEngineLabel': '浏览器内核引擎',
+          'wb.noBrowserFound': '未检测到可用浏览器',
+          'wb.availableEngines': '本机可用：{list}',
+          'wb.autoDetectHint': '自动探测 (Edge → Chromium → Brave → Chrome)',
+          'wb.restartsSuffix': ' · 自动拉起：{count} 次',
+          'wb.metricProfileLabel': '独立隔离配置目录',
+          'wb.profileInitialized': '已初始化 · 与日常主力浏览器完全隔离',
+          'wb.profileReadyFirstLaunch': '首次启动自动创建 · 与日常主力浏览器完全隔离',
+          'wb.metricSlotsLabel': '并发执行槽位',
+          'wb.slotsActiveValue': '{inFlight} / {max} 活跃任务',
+          'wb.poolTabsMeta': '后台池标签：{managed} 个托管中（{busy} 繁忙 · 上限 {maxPool}）',
+          'wb.browserSelectLabel': '首选浏览器',
+          'wb.browserSelectAria': '选择专属 Worker 浏览器引擎',
+          'wb.optAuto': '自动优选 (Edge / Chromium)',
+          'wb.optEdge': 'Microsoft Edge',
+          'wb.optChrome': 'Google Chrome',
+          'wb.optChromium': 'Chromium',
+          'wb.optBrave': 'Brave',
+          'wb.minimizedLabel': '后台最小化启动',
+          'wb.keepAliveLabel': '7×24 自动守护保活',
+          'wb.autoLaunchLabel': '来任务自动按需拉起',
+          'wb.safetyNoteTitle': '登录与反风控安全机制：',
+          'wb.safetyNoteBody': '采用独立 --user-data-dir 配置目录与 --load-extension 原生挂载，严格禁用 CDP (--remote-debugging-port)、--enable-automation 与 --headless 自动化标记——既不打扰日常浏览器，又能安全通过 Google 与 Cloudflare 登录校验。',
+          'wb.msgSavedPrefs': '专属浏览器偏好已保存',
+          'wb.msgStarted': '专属浏览器已启动 (PID {pid})',
+          'wb.msgLoginOpened': '已弹出可视登录窗口 (PID {pid}) — 请在窗口中完成首次账号登录',
+          'wb.msgStopped': '专属浏览器已停止',
+          'wb.msgRecycledTabs': '已回收空闲后台池标签页',
+          'toast.wbStarted': '专属 Worker 浏览器已启动 ({kind})',
+          'toast.wbLoginOpened': '已打开专属浏览器可视登录窗口',
+          'toast.wbStopped': '专属浏览器已停止并关闭自动保活',
+          'toast.wbTabsRecycled': '已回收空闲后台标签页',
+          'toast.wbActionFailed': '专属浏览器操作失败：{error}'
         }
       };
 
@@ -2871,6 +3192,7 @@
 
       let lastStatusData = null;
       let lastConfigData = null;
+      let lastWorkerBrowserData = null;
       let lastRemoteMcpData = null;
       let lastProjectsData = null;
       let lastGatewayModelsResp = null;
@@ -2888,6 +3210,7 @@
       let currentWorkspaceMcpMode = 'builtin';
       let configDirty = false;
       let connectorDirty = false;
+      let wbControlsDirty = false;
       let configLoadedOnce = false;
       let connectorsDetectedOnce = false;
       let autoRefreshTimer = null;
@@ -3055,6 +3378,7 @@
           $('cardWorkersMeta').textContent = t('cards.workersMeta', { workers: 0, prefix: t('common.noneParen') });
           updateGatewayBaseUrls(window.location.port || '8765', false);
         }
+        renderWorkerBrowser(lastWorkerBrowserData, lastStatusData);
         if (gatewayModelsLoaded) {
           renderGatewayModels(lastGatewayModelsResp);
         } else {
@@ -3105,8 +3429,29 @@
         return { status: res.status, ok: res.ok && json && json.ok !== false, json };
       }
 
+      const BROWSER_KIND_LABELS = {
+        edge: 'Edge',
+        chrome: 'Chrome',
+        chromium: 'Chromium',
+        brave: 'Brave',
+      };
+
+      function formatBrowserKind(kind) {
+        const norm = String(kind || '').trim().toLowerCase();
+        return BROWSER_KIND_LABELS[norm] || (kind ? String(kind) : '');
+      }
+
+      function shortenHomePath(rawPath) {
+        if (!rawPath || typeof rawPath !== 'string') return '~/.gemini-bridge/browser-profile';
+        const mUnix = rawPath.match(/^\/(?:home|Users)\/[^/]+(\/.*)$/);
+        if (mUnix) return '~' + mUnix[1];
+        return rawPath;
+      }
+
       function normalizeSessionsFromStatus(s) {
-        if (Array.isArray(s.extensionSessions) && s.extensionSessions.length > 0) {
+        const globalMaxConc = Number((s && s.maxConcurrency) || (lastConfigData && lastConfigData.maxConcurrency) || 3);
+        const globalMaxPool = Number((s && s.maxPoolTabs) || (lastConfigData && lastConfigData.maxPoolTabs) || 6);
+        if (s && Array.isArray(s.extensionSessions) && s.extensionSessions.length > 0) {
           return s.extensionSessions.map((sess, idx) => {
             const hello = (sess && sess.hello && typeof sess.hello === 'object') ? sess.hello : {};
             const sessionId = sess.sessionId || hello.sessionId || sess.id || ('session-' + (idx + 1));
@@ -3114,28 +3459,72 @@
             const rawProviders = Array.isArray(sess.availableProviders)
               ? sess.availableProviders
               : (Array.isArray(hello.availableProviders) ? hello.availableProviders : (Array.isArray(sess.providers) ? sess.providers : []));
-            const isBusy = Boolean(sess.busy || sess.current || sess.activeTaskId || sess.state === 'busy' || sess.status === 'busy');
-            const activeTaskId = sess.activeTaskId || (sess.current && sess.current.taskId) || null;
+            const tabPool = Boolean(sess.tabPool !== undefined ? sess.tabPool : hello.tabPool);
+            const maxConcurrency = Number(sess.maxConcurrency || (tabPool ? globalMaxConc : 1));
+            const maxPoolTabs = Number(sess.maxPoolTabs || hello.maxPoolTabs || globalMaxPool);
+            const rawActiveIds = Array.isArray(sess.activeTaskIds)
+              ? sess.activeTaskIds
+              : (sess.activeTaskId ? [sess.activeTaskId] : []);
+            let activeCount = 0;
+            if (typeof sess.activeCount === 'number') activeCount = sess.activeCount;
+            else if (typeof sess.inFlightCount === 'number') activeCount = sess.inFlightCount;
+            else if (rawActiveIds.length > 0) activeCount = rawActiveIds.length;
+            else if (Array.isArray(sess.activeTasks)) activeCount = sess.activeTasks.length;
+            else if (typeof sess.activeTasks === 'number') activeCount = sess.activeTasks;
+            else if (sess.activeTasks && typeof sess.activeTasks === 'object') activeCount = Object.keys(sess.activeTasks).length;
+            else if (sess.busy || sess.current || sess.activeTaskId || sess.state === 'busy' || sess.status === 'busy') activeCount = 1;
+
+            const busyTabCount = typeof sess.busyTabCount === 'number'
+              ? sess.busyTabCount
+              : (typeof hello.busyTabCount === 'number' ? hello.busyTabCount : activeCount);
+            const managedTabCount = typeof sess.managedTabCount === 'number'
+              ? sess.managedTabCount
+              : (typeof hello.managedTabCount === 'number' ? hello.managedTabCount : 0);
+            const isBusy = Boolean(activeCount > 0 || busyTabCount > 0 || sess.busy || sess.current || sess.activeTaskId || sess.state === 'busy' || sess.status === 'busy');
+            const activeTaskId = sess.activeTaskId || rawActiveIds[0] || (sess.current && sess.current.taskId) || null;
             return {
               sessionId: String(sessionId),
               version: String(version || ''),
               availableProviders: rawProviders.map((p) => String(p).toLowerCase()),
+              tabPool,
+              activeCount,
+              maxConcurrency,
+              busyTabCount,
+              managedTabCount,
+              maxPoolTabs,
               busy: isBusy,
               activeTaskId,
               connectedAt: sess.connectedAt || null,
             };
           });
         }
-        if (s.extensionConnected && s.extension) {
+        if (s && s.extensionConnected && s.extension) {
           const hello = (s.extension.hello && typeof s.extension.hello === 'object') ? s.extension.hello : {};
           const rawProviders = Array.isArray(s.extension.availableProviders)
             ? s.extension.availableProviders
             : (Array.isArray(hello.availableProviders) ? hello.availableProviders : []);
+          const tabPool = Boolean(s.extension.tabPool !== undefined ? s.extension.tabPool : hello.tabPool);
+          const maxConcurrency = Number(s.extension.maxConcurrency || (tabPool ? globalMaxConc : 1));
+          const activeCount = typeof s.inFlightCount === 'number'
+            ? s.inFlightCount
+            : (Array.isArray(s.activeTaskIds) ? s.activeTaskIds.length : (s.current || s.activeTaskId ? 1 : 0));
+          const busyTabCount = typeof s.extension.busyTabCount === 'number'
+            ? s.extension.busyTabCount
+            : (typeof hello.busyTabCount === 'number' ? hello.busyTabCount : activeCount);
+          const managedTabCount = typeof s.extension.managedTabCount === 'number'
+            ? s.extension.managedTabCount
+            : (typeof hello.managedTabCount === 'number' ? hello.managedTabCount : 0);
           return [{
             sessionId: String(s.extension.sessionId || hello.sessionId || 'primary'),
             version: String(hello.version || ''),
             availableProviders: rawProviders.map((p) => String(p).toLowerCase()),
-            busy: Boolean(s.current || s.activeTaskId),
+            tabPool,
+            activeCount,
+            maxConcurrency,
+            busyTabCount,
+            managedTabCount,
+            maxPoolTabs: Number(hello.maxPoolTabs || globalMaxPool),
+            busy: Boolean(activeCount > 0 || busyTabCount > 0 || s.current || s.activeTaskId),
             activeTaskId: s.activeTaskId || null,
             connectedAt: s.extension.connectedAt || null,
           }];
@@ -3152,27 +3541,136 @@
         }
         container.innerHTML = sessions.map((sess) => {
           const verTag = sess.version ? `<span class="version-tag">v${esc(sess.version)}</span>` : '';
+          const poolBadge = sess.tabPool
+            ? `<span class="badge badge-pool" title="${esc(t('sessions.tabPoolTitle'))}">${esc(t('sessions.tabPoolBadge'))}</span>`
+            : `<span class="badge badge-cancelled" title="${esc(t('sessions.serialTitle'))}">${esc(t('sessions.serialBadge'))}</span>`;
           const stateBadge = sess.busy
             ? `<span class="badge badge-busy"><span class="pulse-dot"></span>${esc(t('status.busy'))}${sess.activeTaskId ? ' · ' + esc(sess.activeTaskId) : ''}</span>`
             : `<span class="badge badge-idle">${esc(t('status.idle'))}</span>`;
           const provHtml = sess.availableProviders.length
             ? sess.availableProviders.map((p) => `<span class="badge badge-${esc(p)}">${esc(p)}</span>`).join('')
             : `<span class="field-hint">${esc(t('sessions.noTabs'))}</span>`;
+          const slotsText = t('sessions.slotsStat', { active: sess.activeCount ?? 0, max: sess.maxConcurrency ?? 1 });
+          const tabsText = t('sessions.poolTabsStat', { busy: sess.busyTabCount ?? 0, managed: sess.managedTabCount ?? 0 });
           const sinceStr = sess.connectedAt ? t('sessions.connectedAt', { time: fmtTime(sess.connectedAt) }) : '';
           return `
             <div class="session-card ${sess.busy ? 'busy' : ''}">
               <div class="session-head">
-                <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+                <div style="display:flex; align-items:center; gap:6px; min-width:0; flex-wrap:wrap;">
                   <span class="session-id" title="${esc(sess.sessionId)}">${esc(sess.sessionId)}</span>
                   ${verTag}
+                  ${poolBadge}
                 </div>
                 ${stateBadge}
               </div>
               <div class="session-providers">${provHtml}</div>
+              <div class="session-pool-meta">
+                <span>${esc(slotsText)}</span>
+                <span>·</span>
+                <span>${esc(tabsText)}</span>
+              </div>
               ${sinceStr ? `<div class="field-hint" style="font-family:var(--mono);">${esc(sinceStr)}</div>` : ''}
             </div>
           `;
         }).join('');
+      }
+
+      function renderWorkerBrowser(wbData, statusData) {
+        if (wbData !== undefined && wbData !== null) {
+          lastWorkerBrowserData = wbData;
+        }
+        const s = statusData || lastStatusData || {};
+        const wb = lastWorkerBrowserData || (s && s.workerBrowser) || {};
+        const running = Boolean(wb.running);
+        const pid = wb.pid || null;
+
+        const pill = $('wbStatusPill');
+        const statusText = $('wbStatusText');
+        if (pill && statusText) {
+          pill.className = 'pill ' + (running ? 'online' : 'offline');
+          statusText.textContent = running
+            ? (pid ? t('wb.stateRunningPid', { pid }) : t('wb.stateRunning'))
+            : t('wb.stateStopped');
+        }
+
+        const kindLabel = formatBrowserKind(wb.kind);
+        const engineEl = $('wbDetectedEngine');
+        const binaryMetaEl = $('wbBinaryMeta');
+        if (engineEl && binaryMetaEl) {
+          if (wb.browserFound === false) {
+            engineEl.textContent = t('wb.noBrowserFound');
+            engineEl.style.color = 'var(--amber)';
+          } else if (kindLabel) {
+            engineEl.textContent = wb.binary ? `${kindLabel} (${wb.kind})` : kindLabel;
+            engineEl.style.color = running ? 'var(--green)' : 'var(--text)';
+          } else {
+            engineEl.textContent = 'Edge / Chromium (auto)';
+            engineEl.style.color = 'var(--text)';
+          }
+
+          const avail = Array.isArray(wb.availableBrowsers)
+            ? wb.availableBrowsers
+              .map((b) => (typeof b === 'string' ? formatBrowserKind(b) : formatBrowserKind(b && (b.kind || b.name))))
+              .filter(Boolean)
+            : [];
+          const uniqAvail = [...new Set(avail)];
+          const restartsStr = (typeof wb.restartCount === 'number' && wb.restartCount > 0)
+            ? t('wb.restartsSuffix', { count: wb.restartCount })
+            : '';
+          if (uniqAvail.length > 0) {
+            binaryMetaEl.textContent = t('wb.availableEngines', { list: uniqAvail.join(', ') }) + restartsStr;
+          } else if (wb.binary) {
+            binaryMetaEl.textContent = String(wb.binary) + restartsStr;
+          } else {
+            binaryMetaEl.textContent = t('wb.autoDetectHint') + restartsStr;
+          }
+          if (wb.binary) binaryMetaEl.title = String(wb.binary);
+        }
+
+        const profEl = $('wbProfilePath');
+        const profMetaEl = $('wbProfileMeta');
+        if (profEl && profMetaEl) {
+          const fullProf = wb.profileDir || '~/.gemini-bridge/browser-profile';
+          profEl.textContent = shortenHomePath(fullProf);
+          profEl.title = fullProf;
+          profMetaEl.textContent = wb.profileInitialized
+            ? t('wb.profileInitialized')
+            : t('wb.profileReadyFirstLaunch');
+        }
+
+        const sessions = normalizeSessionsFromStatus(s);
+        const maxConc = Number(s.maxConcurrency || (lastConfigData && lastConfigData.maxConcurrency) || 3);
+        const maxPool = Number(s.maxPoolTabs || (lastConfigData && lastConfigData.maxPoolTabs) || 6);
+        const inFlight = typeof s.inFlightCount === 'number'
+          ? s.inFlightCount
+          : (Array.isArray(s.activeTaskIds) ? s.activeTaskIds.length : (s.activeTaskId ? 1 : 0));
+        const totalBusyTabs = sessions.reduce((acc, x) => acc + (Number(x.busyTabCount) || 0), 0);
+        const totalManagedTabs = sessions.reduce((acc, x) => acc + (Number(x.managedTabCount) || 0), 0);
+
+        const slotsValEl = $('wbSlotsVal');
+        const slotsBarEl = $('wbSlotsBar');
+        const poolMetaEl = $('wbPoolTabsMeta');
+        if (slotsValEl) {
+          slotsValEl.textContent = t('wb.slotsActiveValue', { inFlight, max: maxConc });
+        }
+        if (slotsBarEl) {
+          const pct = maxConc > 0 ? Math.min(100, Math.round((inFlight / maxConc) * 100)) : 0;
+          slotsBarEl.style.width = pct + '%';
+          slotsBarEl.className = 'progress-fill' + (pct >= 100 ? ' warn' : '');
+        }
+        if (poolMetaEl) {
+          poolMetaEl.textContent = t('wb.poolTabsMeta', {
+            managed: totalManagedTabs,
+            busy: totalBusyTabs,
+            maxPool,
+          });
+        }
+
+        if (!wbControlsDirty && !lastConfigData) {
+          if (wb.minimized !== undefined && $('wbMinimizedChk')) $('wbMinimizedChk').checked = !!wb.minimized;
+          if (wb.keepAlive !== undefined && $('wbKeepAliveChk')) $('wbKeepAliveChk').checked = !!wb.keepAlive;
+          if (wb.autoLaunch !== undefined && $('wbAutoLaunchChk')) $('wbAutoLaunchChk').checked = !!wb.autoLaunch;
+        }
       }
 
       function updateGatewayBaseUrls(port, tokenRequired) {
@@ -3285,13 +3783,21 @@
         const qLen = Number(s.queueLength || 0);
         $('cardQueueVal').textContent = t('cards.queuedCount', { count: qLen });
         const completed = s.asksCompleted || 0;
-        if (s.activeTaskId) {
+        const inFlight = typeof s.inFlightCount === 'number'
+          ? s.inFlightCount
+          : (Array.isArray(s.activeTaskIds) ? s.activeTaskIds.length : (s.activeTaskId ? 1 : 0));
+        const maxConc = Number(s.maxConcurrency || (lastConfigData && lastConfigData.maxConcurrency) || 3);
+        if (inFlight > 1) {
+          $('cardQueueMeta').textContent = t('cards.queueMetaConcurrent', { inFlight, max: maxConc, completed });
+        } else if (s.activeTaskId) {
           $('cardQueueMeta').textContent = t('cards.queueMetaTask', { taskId: s.activeTaskId, completed });
         } else if (s.current && s.current.cmd) {
           $('cardQueueMeta').textContent = t('cards.queueMetaCmd', { cmd: s.current.cmd, completed });
         } else {
           $('cardQueueMeta').textContent = t('cards.queueMetaIdle', { completed });
         }
+
+        renderWorkerBrowser(lastWorkerBrowserData, s);
 
         const providers = Array.isArray(s.supportedProviders) && s.supportedProviders.length
           ? s.supportedProviders
@@ -3313,7 +3819,8 @@
           $('authBar').classList.add('visible');
         }
 
-        syncActiveTaskStream(s.activeTaskId || null);
+        const primaryActiveTaskId = s.activeTaskId || (Array.isArray(s.activeTaskIds) && s.activeTaskIds[0]) || null;
+        syncActiveTaskStream(primaryActiveTaskId);
       }
 
       function syncActiveTaskStream(activeTaskId) {
@@ -3519,16 +4026,38 @@
           if (force) connectorDirty = false;
         }
 
+        if (!wbControlsDirty || force) {
+          if ($('wbBrowserSelect') && typeof cfg.workerBrowserPreferred === 'string') {
+            const pref = cfg.workerBrowserPreferred.trim().toLowerCase();
+            if (['auto', 'edge', 'chrome', 'chromium', 'brave'].includes(pref)) {
+              $('wbBrowserSelect').value = pref;
+            }
+          }
+          if ($('wbMinimizedChk') && typeof cfg.workerBrowserMinimized === 'boolean') {
+            $('wbMinimizedChk').checked = cfg.workerBrowserMinimized;
+          }
+          if ($('wbKeepAliveChk') && typeof cfg.workerBrowserKeepAlive === 'boolean') {
+            $('wbKeepAliveChk').checked = cfg.workerBrowserKeepAlive;
+          }
+          if ($('wbAutoLaunchChk') && typeof cfg.workerBrowserAutoLaunch === 'boolean') {
+            $('wbAutoLaunchChk').checked = cfg.workerBrowserAutoLaunch;
+          }
+          if (force) wbControlsDirty = false;
+        }
+
         if (configDirty && !force) return;
         $('cfgPrefix').value = cfg.defaultPromptPrefix || '';
         $('cfgMinInterval').value = cfg.minIntervalMs ?? 15000;
         $('cfgJitter').value = cfg.jitterMs ?? 15000;
+        $('cfgMaxConcurrency').value = cfg.maxConcurrency ?? 3;
+        $('cfgMaxPoolTabs').value = cfg.maxPoolTabs ?? 6;
         $('cfgDailyLimit').value = cfg.dailyLimit ?? 100;
         $('cfgWorkspaceDir').value = cfg.workspaceDir || '';
         $('cfgRemotePort').value = cfg.remoteMcpPort ?? 8766;
         $('cfgTunnelPublicUrl').value = cfg.tunnelPublicUrl || '';
         configLoadedOnce = true;
         if (force) configDirty = false;
+        renderWorkerBrowser(lastWorkerBrowserData, lastStatusData);
       }
 
       function renderReadOnlyButton(readOnly) {
@@ -4168,9 +4697,10 @@
       }
 
       async function refreshAll({ forceConfig = false } = {}) {
-        const [stRes, cfgRes, mcpRes, projRes, wtRes, modelsRes, auditRes, wkRes, tkRes] = await Promise.all([
+        const [stRes, cfgRes, wbRes, mcpRes, projRes, wtRes, modelsRes, auditRes, wkRes, tkRes] = await Promise.all([
           api('GET', '/status'),
           api('GET', '/config'),
+          api('GET', '/worker-browser/status'),
           api('GET', '/remote-mcp/status'),
           api('GET', '/projects'),
           api('GET', '/worktrees'),
@@ -4179,7 +4709,11 @@
           api('GET', '/workers'),
           api('GET', '/tasks?limit=30'),
         ]);
+        if (wbRes.ok && wbRes.json && wbRes.json.data) {
+          lastWorkerBrowserData = wbRes.json.data;
+        }
         if (stRes.ok) renderStatus(stRes.json.data);
+        else if (wbRes.ok && wbRes.json && wbRes.json.data) renderWorkerBrowser(wbRes.json.data, lastStatusData);
         if (cfgRes.ok) {
           populateConfigForm(cfgRes.json.data, forceConfig || !configLoadedOnce);
           if (!mcpRes.ok && typeof cfgRes.json.data.remoteMcpReadOnly === 'boolean') {
@@ -4347,8 +4881,137 @@
         copyText(modelId, t('toast.copiedModelId', { id: modelId }));
       });
 
+      // Dedicated Worker Browser & Multi-Tab Pool Controls
+      async function persistWorkerBrowserPrefs() {
+        wbControlsDirty = true;
+        const payload = {
+          workerBrowserPreferred: $('wbBrowserSelect').value,
+          workerBrowserMinimized: $('wbMinimizedChk').checked,
+          workerBrowserKeepAlive: $('wbKeepAliveChk').checked,
+          workerBrowserAutoLaunch: $('wbAutoLaunchChk').checked,
+        };
+        const r = await api('POST', '/config', payload);
+        if (r.ok && r.json && r.json.data) {
+          wbControlsDirty = false;
+          populateConfigForm(r.json.data, false);
+          setInlineMsg('wbMsg', { key: 'wb.msgSavedPrefs', cls: 'inline-msg ok' });
+        } else {
+          const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+          setInlineMsg('wbMsg', { rawText: errMsg, cls: 'inline-msg err' });
+          showToast(t('toast.wbActionFailed', { error: errMsg }), 'err');
+        }
+      }
+
+      ['wbBrowserSelect', 'wbMinimizedChk', 'wbKeepAliveChk', 'wbAutoLaunchChk'].forEach((id) => {
+        $(id).addEventListener('change', () => {
+          persistWorkerBrowserPrefs();
+        });
+      });
+
+      $('wbStartBtn').addEventListener('click', async () => {
+        const btn = $('wbStartBtn');
+        btn.disabled = true;
+        btn.textContent = t('wb.startingBtn');
+        try {
+          const browser = $('wbBrowserSelect').value;
+          const minimized = $('wbMinimizedChk').checked;
+          const keepAlive = $('wbKeepAliveChk').checked;
+          const r = await api('POST', '/worker-browser/start', {
+            browser,
+            minimized,
+            keepAlive,
+            openProviders: ['gemini'],
+          });
+          if (r.ok) {
+            const d = (r.json && r.json.data) || {};
+            renderWorkerBrowser(d, lastStatusData);
+            setInlineMsg('wbMsg', { key: 'wb.msgStarted', vars: { pid: d.pid || '?' }, cls: 'inline-msg ok' });
+            showToast(t('toast.wbStarted', { kind: formatBrowserKind(d.kind) || browser }), 'ok');
+            await refreshAll();
+          } else {
+            const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+            setInlineMsg('wbMsg', { rawText: errMsg, cls: 'inline-msg err' });
+            showToast(t('toast.wbActionFailed', { error: errMsg }), 'err');
+          }
+        } finally {
+          btn.disabled = false;
+          btn.textContent = t('wb.startBtn');
+        }
+      });
+
+      $('wbLoginBtn').addEventListener('click', async () => {
+        const btn = $('wbLoginBtn');
+        btn.disabled = true;
+        try {
+          const browser = $('wbBrowserSelect').value;
+          const keepAlive = $('wbKeepAliveChk').checked;
+          const r = await api('POST', '/worker-browser/start', {
+            browser,
+            minimized: false,
+            keepAlive,
+            openProviders: ['gemini', 'chatgpt'],
+          });
+          if (r.ok) {
+            const d = (r.json && r.json.data) || {};
+            renderWorkerBrowser(d, lastStatusData);
+            setInlineMsg('wbMsg', { key: 'wb.msgLoginOpened', vars: { pid: d.pid || '?' }, cls: 'inline-msg ok' });
+            showToast(t('toast.wbLoginOpened'), 'ok');
+            await refreshAll();
+          } else {
+            const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+            setInlineMsg('wbMsg', { rawText: errMsg, cls: 'inline-msg err' });
+            showToast(t('toast.wbActionFailed', { error: errMsg }), 'err');
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      $('wbStopBtn').addEventListener('click', async () => {
+        const btn = $('wbStopBtn');
+        btn.disabled = true;
+        btn.textContent = t('wb.stoppingBtn');
+        try {
+          const r = await api('POST', '/worker-browser/stop', { disableKeepAlive: true });
+          if (r.ok) {
+            $('wbKeepAliveChk').checked = false;
+            const d = (r.json && r.json.data) || { running: false, pid: null, keepAlive: false };
+            renderWorkerBrowser(d, lastStatusData);
+            setInlineMsg('wbMsg', { key: 'wb.msgStopped', cls: 'inline-msg ok' });
+            showToast(t('toast.wbStopped'), 'ok');
+            await refreshAll({ forceConfig: true });
+          } else {
+            const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+            setInlineMsg('wbMsg', { rawText: errMsg, cls: 'inline-msg err' });
+            showToast(t('toast.wbActionFailed', { error: errMsg }), 'err');
+          }
+        } finally {
+          btn.disabled = false;
+          btn.textContent = t('wb.stopBtn');
+        }
+      });
+
+      $('wbCloseIdleTabsBtn').addEventListener('click', async () => {
+        const btn = $('wbCloseIdleTabsBtn');
+        btn.disabled = true;
+        try {
+          const r = await api('POST', '/extension/close-idle-tabs', {});
+          if (r.ok) {
+            setInlineMsg('wbMsg', { key: 'wb.msgRecycledTabs', cls: 'inline-msg ok' });
+            showToast(t('toast.wbTabsRecycled'), 'ok');
+            await refreshAll();
+          } else {
+            const errMsg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
+            setInlineMsg('wbMsg', { rawText: errMsg, cls: 'inline-msg err' });
+            showToast(t('toast.wbActionFailed', { error: errMsg }), 'err');
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
       // Mark config dirty when user types
-      ['cfgPrefix', 'cfgMinInterval', 'cfgJitter', 'cfgDailyLimit', 'cfgWorkspaceDir', 'cfgRemotePort'].forEach((id) => {
+      ['cfgPrefix', 'cfgMinInterval', 'cfgJitter', 'cfgMaxConcurrency', 'cfgMaxPoolTabs', 'cfgDailyLimit', 'cfgWorkspaceDir', 'cfgRemotePort'].forEach((id) => {
         $(id).addEventListener('input', () => { configDirty = true; });
       });
 
@@ -4370,6 +5033,8 @@
             defaultPromptPrefix: $('cfgPrefix').value.trim(),
             minIntervalMs: Number($('cfgMinInterval').value),
             jitterMs: Number($('cfgJitter').value),
+            maxConcurrency: Math.min(8, Math.max(1, Number($('cfgMaxConcurrency').value) || 3)),
+            maxPoolTabs: Math.min(12, Math.max(1, Number($('cfgMaxPoolTabs').value) || 6)),
             dailyLimit: Number($('cfgDailyLimit').value),
             workspaceDir: $('cfgWorkspaceDir').value.trim(),
             remoteMcpPort: Number($('cfgRemotePort').value),

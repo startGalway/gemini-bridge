@@ -31,6 +31,11 @@ import {
   removeManagedWorktree,
 } from './worktree.mjs';
 import { createGatewayHandler } from './gateway.mjs';
+import {
+  createBrowserManager,
+  SUPPORTED_BROWSER_PREFERENCES,
+  resolveWorkerBrowserProfileDir,
+} from './browser.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_HTML_PATH = path.join(__dirname, 'ui.html');
@@ -57,7 +62,7 @@ const FAILOVER_ERROR_CODES = new Set([
 ]);
 const DEFAULT_TIMEOUT_MS = Number(process.env.GB_TIMEOUT_MS || 180000);
 const DEFAULT_TASK_TIMEOUT_MS = 600000;
-const MAX_QUEUE = 20;
+const MAX_QUEUE = Math.max(20, Number(process.env.GB_MAX_QUEUE || 50));
 const MAX_PROJECTS = 50;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const HEARTBEAT_MS = 15000;
@@ -394,11 +399,33 @@ function initSettings() {
   const envPrefixScope = rawEnvPrefixScope && SUPPORTED_PREFIX_SCOPES.includes(rawEnvPrefixScope)
     ? rawEnvPrefixScope
     : undefined;
+  const envMaxConcurrency = parseEnvNumber('GB_MAX_CONCURRENCY');
+  const envMaxPoolTabs = parseEnvNumber('GB_MAX_POOL_TABS');
+  const rawEnvWbPref = process.env.GB_WORKER_BROWSER !== undefined
+    ? String(process.env.GB_WORKER_BROWSER).trim().toLowerCase()
+    : undefined;
+  const envWbPref = rawEnvWbPref && SUPPORTED_BROWSER_PREFERENCES.includes(rawEnvWbPref)
+    ? rawEnvWbPref
+    : undefined;
+  const envWbMinimized = (process.env.GB_WORKER_BROWSER_MINIMIZED !== undefined && String(process.env.GB_WORKER_BROWSER_MINIMIZED).trim() !== '')
+    ? String(process.env.GB_WORKER_BROWSER_MINIMIZED).trim() !== '0'
+    : undefined;
+  const envWbKeepAlive = (process.env.GB_WORKER_BROWSER_KEEPALIVE !== undefined && String(process.env.GB_WORKER_BROWSER_KEEPALIVE).trim() !== '')
+    ? String(process.env.GB_WORKER_BROWSER_KEEPALIVE).trim() === '1'
+    : undefined;
+  const envWbAutoLaunch = (process.env.GB_WORKER_BROWSER_AUTOLAUNCH !== undefined && String(process.env.GB_WORKER_BROWSER_AUTOLAUNCH).trim() !== '')
+    ? String(process.env.GB_WORKER_BROWSER_AUTOLAUNCH).trim() === '1'
+    : undefined;
+  const envWbProfileDir = (process.env.GB_BROWSER_PROFILE_DIR !== undefined && String(process.env.GB_BROWSER_PROFILE_DIR).trim() !== '')
+    ? path.resolve(String(process.env.GB_BROWSER_PROFILE_DIR).trim())
+    : undefined;
 
   const pMin = Number(persisted.minIntervalMs);
   const pJitter = Number(persisted.jitterMs);
   const pDaily = Number(persisted.dailyLimit);
   const pPort = Number(persisted.remoteMcpPort);
+  const pMaxConcurrency = Number(persisted.maxConcurrency);
+  const pMaxPoolTabs = Number(persisted.maxPoolTabs);
   const pMcpMode = typeof persisted.workspaceMcpMode === 'string'
     ? persisted.workspaceMcpMode.trim().toLowerCase()
     : '';
@@ -407,6 +434,12 @@ function initSettings() {
     : '';
   const pPrefixScope = typeof persisted.prefixScope === 'string'
     ? persisted.prefixScope.trim().toLowerCase()
+    : '';
+  const pWbPref = typeof persisted.workerBrowserPreferred === 'string'
+    ? persisted.workerBrowserPreferred.trim().toLowerCase()
+    : '';
+  const pWbProfileDir = (typeof persisted.workerBrowserProfileDir === 'string' && persisted.workerBrowserProfileDir.trim())
+    ? path.resolve(persisted.workerBrowserProfileDir.trim())
     : '';
 
   return {
@@ -434,6 +467,27 @@ function initSettings() {
     dailyLimit: envDaily !== undefined
       ? Math.max(0, Math.round(envDaily))
       : (persisted.dailyLimit !== undefined && Number.isFinite(pDaily) && pDaily >= 0 ? Math.round(pDaily) : 100),
+    maxConcurrency: (envMaxConcurrency !== undefined && Number.isInteger(envMaxConcurrency) && envMaxConcurrency >= 1 && envMaxConcurrency <= 8)
+      ? envMaxConcurrency
+      : (Number.isInteger(pMaxConcurrency) && pMaxConcurrency >= 1 && pMaxConcurrency <= 8 ? pMaxConcurrency : 3),
+    maxPoolTabs: (envMaxPoolTabs !== undefined && Number.isInteger(envMaxPoolTabs) && envMaxPoolTabs >= 1 && envMaxPoolTabs <= 12)
+      ? envMaxPoolTabs
+      : (Number.isInteger(pMaxPoolTabs) && pMaxPoolTabs >= 1 && pMaxPoolTabs <= 12 ? pMaxPoolTabs : 6),
+    workerBrowserPreferred: envWbPref !== undefined
+      ? envWbPref
+      : (SUPPORTED_BROWSER_PREFERENCES.includes(pWbPref) ? pWbPref : 'auto'),
+    workerBrowserMinimized: envWbMinimized !== undefined
+      ? envWbMinimized
+      : (typeof persisted.workerBrowserMinimized === 'boolean' ? persisted.workerBrowserMinimized : true),
+    workerBrowserKeepAlive: envWbKeepAlive !== undefined
+      ? envWbKeepAlive
+      : (typeof persisted.workerBrowserKeepAlive === 'boolean' ? persisted.workerBrowserKeepAlive : false),
+    workerBrowserAutoLaunch: envWbAutoLaunch !== undefined
+      ? envWbAutoLaunch
+      : (typeof persisted.workerBrowserAutoLaunch === 'boolean' ? persisted.workerBrowserAutoLaunch : false),
+    workerBrowserProfileDir: envWbProfileDir !== undefined
+      ? envWbProfileDir
+      : pWbProfileDir,
     workspaceDir: envWorkspace !== undefined
       ? envWorkspace
       : (typeof persisted.workspaceDir === 'string' && persisted.workspaceDir.trim()
@@ -460,7 +514,12 @@ if (
   (process.env.GB_REMOTE_READONLY !== undefined && String(process.env.GB_REMOTE_READONLY).trim() !== '') ||
   (process.env.GB_WORKSPACE_MCP_MODE !== undefined && String(process.env.GB_WORKSPACE_MCP_MODE).trim() !== '') ||
   process.env.GB_EXTERNAL_CONNECTOR !== undefined ||
-  (process.env.GB_PREFIX_SCOPE !== undefined && String(process.env.GB_PREFIX_SCOPE).trim() !== '')
+  (process.env.GB_PREFIX_SCOPE !== undefined && String(process.env.GB_PREFIX_SCOPE).trim() !== '') ||
+  (process.env.GB_MAX_CONCURRENCY !== undefined && String(process.env.GB_MAX_CONCURRENCY).trim() !== '') ||
+  (process.env.GB_MAX_POOL_TABS !== undefined && String(process.env.GB_MAX_POOL_TABS).trim() !== '') ||
+  (process.env.GB_WORKER_BROWSER !== undefined && String(process.env.GB_WORKER_BROWSER).trim() !== '') ||
+  (process.env.GB_WORKER_BROWSER_KEEPALIVE !== undefined && String(process.env.GB_WORKER_BROWSER_KEEPALIVE).trim() !== '') ||
+  (process.env.GB_WORKER_BROWSER_AUTOLAUNCH !== undefined && String(process.env.GB_WORKER_BROWSER_AUTOLAUNCH).trim() !== '')
 ) {
   taskStore.updateSettings(settings);
 }
@@ -475,6 +534,14 @@ function publicSettings() {
     minIntervalMs: settings.minIntervalMs,
     jitterMs: settings.jitterMs,
     dailyLimit: settings.dailyLimit,
+    maxConcurrency: settings.maxConcurrency,
+    maxPoolTabs: settings.maxPoolTabs,
+    workerBrowserPreferred: settings.workerBrowserPreferred,
+    workerBrowserMinimized: !!settings.workerBrowserMinimized,
+    workerBrowserKeepAlive: !!settings.workerBrowserKeepAlive,
+    workerBrowserAutoLaunch: !!settings.workerBrowserAutoLaunch,
+    workerBrowserProfileDir: settings.workerBrowserProfileDir || '',
+    effectiveWorkerBrowserProfileDir: resolveWorkerBrowserProfileDir(settings.workerBrowserProfileDir),
     workspaceDir: settings.workspaceDir,
     remoteMcpPort: settings.remoteMcpPort,
     remoteMcpReadOnly: !!settings.remoteMcpReadOnly,
@@ -489,6 +556,8 @@ function broadcastWelcomeToExtensions() {
     type: 'welcome',
     version: VERSION,
     heartbeatMs: HEARTBEAT_MS,
+    maxConcurrency: settings.maxConcurrency,
+    maxPoolTabs: settings.maxPoolTabs,
     pacing: {
       minIntervalMs: settings.minIntervalMs,
       jitterMs: settings.jitterMs,
@@ -591,6 +660,65 @@ function applyConfigPatch(body) {
     next.dailyLimit = Math.round(n);
   }
 
+  if ('maxConcurrency' in body) {
+    const n = Number(body.maxConcurrency);
+    if (typeof body.maxConcurrency === 'boolean' || body.maxConcurrency === null || body.maxConcurrency === '' || !Number.isInteger(n) || n < 1 || n > 8) {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'maxConcurrency 必须是 1..8 的整数' } };
+    }
+    next.maxConcurrency = n;
+  }
+
+  if ('maxPoolTabs' in body) {
+    const n = Number(body.maxPoolTabs);
+    if (typeof body.maxPoolTabs === 'boolean' || body.maxPoolTabs === null || body.maxPoolTabs === '' || !Number.isInteger(n) || n < 1 || n > 12) {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'maxPoolTabs 必须是 1..12 的整数' } };
+    }
+    next.maxPoolTabs = n;
+  }
+
+  if ('workerBrowserPreferred' in body) {
+    if (typeof body.workerBrowserPreferred !== 'string') {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: `workerBrowserPreferred 必须是 ${SUPPORTED_BROWSER_PREFERENCES.join(' / ')}` } };
+    }
+    const pref = body.workerBrowserPreferred.trim().toLowerCase();
+    if (!SUPPORTED_BROWSER_PREFERENCES.includes(pref)) {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: `workerBrowserPreferred 必须是 ${SUPPORTED_BROWSER_PREFERENCES.join(' / ')}` } };
+    }
+    next.workerBrowserPreferred = pref;
+  }
+
+  if ('workerBrowserMinimized' in body) {
+    if (typeof body.workerBrowserMinimized !== 'boolean') {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'workerBrowserMinimized 必须是布尔值' } };
+    }
+    next.workerBrowserMinimized = body.workerBrowserMinimized;
+  }
+
+  if ('workerBrowserKeepAlive' in body) {
+    if (typeof body.workerBrowserKeepAlive !== 'boolean') {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'workerBrowserKeepAlive 必须是布尔值' } };
+    }
+    next.workerBrowserKeepAlive = body.workerBrowserKeepAlive;
+  }
+
+  if ('workerBrowserAutoLaunch' in body) {
+    if (typeof body.workerBrowserAutoLaunch !== 'boolean') {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'workerBrowserAutoLaunch 必须是布尔值' } };
+    }
+    next.workerBrowserAutoLaunch = body.workerBrowserAutoLaunch;
+  }
+
+  if ('workerBrowserProfileDir' in body) {
+    if (body.workerBrowserProfileDir !== null && typeof body.workerBrowserProfileDir !== 'string') {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'workerBrowserProfileDir 必须是字符串' } };
+    }
+    const raw = body.workerBrowserProfileDir == null ? '' : body.workerBrowserProfileDir.trim();
+    if (raw.length > 2000 || /[\r\n\0]/.test(raw)) {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'workerBrowserProfileDir 路径无效或过长' } };
+    }
+    next.workerBrowserProfileDir = raw ? path.resolve(raw) : '';
+  }
+
   if ('workspaceDir' in body) {
     if (body.workspaceDir !== null && typeof body.workspaceDir !== 'string') {
       return { ok: false, error: { code: 'INVALID_CONFIG', message: 'workspaceDir 必须是字符串' } };
@@ -654,6 +782,9 @@ function applyConfigPatch(body) {
 
   Object.assign(settings, next);
   taskStore.updateSettings(settings);
+  if ('workerBrowserKeepAlive' in body) {
+    browserManager.setKeepAlive(settings.workerBrowserKeepAlive);
+  }
   broadcastWelcomeToExtensions();
   schedulePump(0);
 
@@ -923,6 +1054,12 @@ const remoteMcp = {
 };
 
 const tunnelManager = new TunnelManager({ stateDir: STATE_DIR, log: (...a) => log(...a) });
+const browserManager = createBrowserManager({
+  extensionDir: path.join(ROOT, 'extension'),
+  port: PORT,
+  getSettings: () => settings,
+  log: (...a) => log(...a),
+});
 
 function isRemoteMcpRunning() {
   return !!(remoteMcp.proc && remoteMcp.proc.exitCode === null && remoteMcp.proc.signalCode === null && !remoteMcp.proc.killed);
@@ -1144,13 +1281,16 @@ function localDateKey(d = new Date()) {
 }
 
 // ---------------------------------------------------------------------------
-// Multi-Session Extension Pool & Pacing State
+// Multi-Session & Multi-Slot Extension Pool, Concurrency & Pacing State
 // ---------------------------------------------------------------------------
 const state = {
   sessions: new Map(), // sessionId -> ExtSession
   wsToSession: new Map(), // ws -> ExtSession
   sessionSeq: 0,
   queue: [],
+  activeWorkerJobs: new Map(), // workerId -> jobId (serializes same-worker tasks while parallelizing distinct workers)
+  autoLaunchInFlight: false,
+  lastAutoLaunchAttemptAt: 0,
   lastAskStartedAt: 0,
   lastAskFinishedAt: 0,
   asksCompleted: 0,
@@ -1178,6 +1318,16 @@ function schedulePump(delayMs = 0) {
   if (pumpTimer.unref) pumpTimer.unref();
 }
 
+function getInFlightAskCount() {
+  let count = 0;
+  for (const s of state.sessions.values()) {
+    for (const jobInfo of s.inFlightJobs.values()) {
+      if (jobInfo.cmd === 'ask') count += 1;
+    }
+  }
+  return count;
+}
+
 function refreshDailyCounter() {
   const today = localDateKey();
   if (state.dailyDate !== today) {
@@ -1188,13 +1338,56 @@ function refreshDailyCounter() {
 
 function dailyQuotaExceeded() {
   refreshDailyCounter();
-  return settings.dailyLimit > 0 && state.dailyAsks >= settings.dailyLimit;
+  return settings.dailyLimit > 0 && (state.dailyAsks + getInFlightAskCount()) >= settings.dailyLimit;
 }
 
 function computeNextPacingReadyAt(finishedAt) {
   if (!finishedAt || (settings.minIntervalMs <= 0 && settings.jitterMs <= 0)) return 0;
   const gap = settings.minIntervalMs + (settings.jitterMs > 0 ? Math.floor(Math.random() * (settings.jitterMs + 1)) : 0);
   return finishedAt + gap;
+}
+
+function computeLaunchStaggerMs() {
+  if (settings.minIntervalMs <= 1000) {
+    return 0;
+  }
+  const base = Math.min(settings.minIntervalMs, 3500);
+  const maxJit = Math.min(Math.max(0, settings.jitterMs), 1500);
+  const jit = maxJit > 0 ? Math.floor(Math.random() * (maxJit + 1)) : 0;
+  return base + jit;
+}
+
+function getJobWorkerId(job) {
+  if (!job) return null;
+  const metaWid = job.meta && typeof job.meta.workerId === 'string' && job.meta.workerId.trim()
+    ? job.meta.workerId.trim()
+    : '';
+  if (metaWid) return metaWid;
+  const payloadWid = job.payload && typeof job.payload.workerId === 'string' && job.payload.workerId.trim()
+    ? job.payload.workerId.trim()
+    : '';
+  return payloadWid || null;
+}
+
+function isSharedTabSyncAsk(job) {
+  if (!job || job.cmd !== 'ask') return false;
+  if (getJobWorkerId(job)) return false;
+  const p = job.payload || {};
+  if (p.newChat === true || p.newTab === true || p.isolateTab === true) return false;
+  if (typeof p.chatUrl === 'string' && p.chatUrl.trim()) return false;
+  return true;
+}
+
+function getSessionMaxConcurrency(session) {
+  if (!session || !session.tabPool) return 1;
+  return clamp(Number(settings.maxConcurrency) || 3, 1, 8);
+}
+
+function syncSessionLegacyFields(session) {
+  if (!session) return;
+  const firstActive = session.activeTasks.values().next().value || null;
+  session.current = firstActive;
+  session.busy = session.inFlightJobs.size > 0 || session.activeTasks.size > 0;
 }
 
 function normalizeAvailableProvidersList(raw) {
@@ -1207,11 +1400,19 @@ function normalizeAvailableProvidersList(raw) {
   return out;
 }
 
-function failSessionCurrent(session, code, message) {
-  if (!session || !session.current) return;
-  const cur = session.current;
-  session.current = null;
-  cur.resolve({ ok: false, error: { code, message } });
+function failSessionActiveTasks(session, code, message) {
+  if (!session) return;
+  const activeEntries = Array.from(session.activeTasks.values());
+  session.activeTasks.clear();
+  const pendingEntries = Array.from(session.pendingDirectCmds.values());
+  session.pendingDirectCmds.clear();
+  syncSessionLegacyFields(session);
+  for (const cur of activeEntries) {
+    try { cur.resolve({ ok: false, error: { code, message } }); } catch (_) { /* ignore */ }
+  }
+  for (const cur of pendingEntries) {
+    try { cur.resolve({ ok: false, error: { code, message } }); } catch (_) { /* ignore */ }
+  }
 }
 
 function handleExtMessage(ws, msg) {
@@ -1227,7 +1428,7 @@ function handleExtMessage(ws, msg) {
     if (incomingSid && incomingSid !== session.sessionId) {
       const prevSameId = state.sessions.get(incomingSid);
       if (prevSameId && prevSameId !== session) {
-        failSessionCurrent(prevSameId, 'EXTENSION_RECONNECTED', '同会话扩展已重新连接，当前命令被中断，请重试');
+        failSessionActiveTasks(prevSameId, 'EXTENSION_RECONNECTED', '同会话扩展已重新连接，当前命令被中断，请重试');
         state.sessions.delete(incomingSid);
         state.wsToSession.delete(prevSameId.ws);
         try { prevSameId.ws.close(1000, 'replaced by same sessionId'); } catch (_) { /* ignore */ }
@@ -1245,23 +1446,40 @@ function handleExtMessage(ws, msg) {
       session.availableProviders = providers;
     }
 
+    session.tabPool = Boolean(msg.tabPool);
+    if (Number.isInteger(msg.maxPoolTabs) && msg.maxPoolTabs >= 1) {
+      session.maxPoolTabs = msg.maxPoolTabs;
+    }
+    if (msg.busyTabCount !== undefined && Number.isFinite(Number(msg.busyTabCount))) {
+      session.busyTabCount = Math.max(0, Math.round(Number(msg.busyTabCount)));
+    }
+    if (msg.managedTabCount !== undefined && Number.isFinite(Number(msg.managedTabCount))) {
+      session.managedTabCount = Math.max(0, Math.round(Number(msg.managedTabCount)));
+    }
+
     session.hello = {
       version: msg.version,
       ua: msg.ua,
       at: Date.now(),
       role: msg.role,
       sessionId: session.sessionId,
+      tabPool: session.tabPool,
+      ...(msg.maxPoolTabs !== undefined ? { maxPoolTabs: session.maxPoolTabs } : {}),
+      ...(msg.busyTabCount !== undefined ? { busyTabCount: session.busyTabCount } : {}),
+      ...(msg.managedTabCount !== undefined ? { managedTabCount: session.managedTabCount } : {}),
       ...(session.availableProviders !== null ? { availableProviders: session.availableProviders } : {}),
     };
-    log(`extension hello: sessionId=${session.sessionId} version=${msg.version || 'unknown'} providers=${session.availableProviders ? session.availableProviders.join(',') : '*'}`);
+    log(`extension hello: sessionId=${session.sessionId} version=${msg.version || 'unknown'} tabPool=${session.tabPool} providers=${session.availableProviders ? session.availableProviders.join(',') : '*'}`);
     schedulePump(0);
     return;
   }
 
   if (msg.type === 'result') {
-    const cur = session.current;
-    if (!cur || cur.id !== msg.id) return;
-    session.current = null;
+    const cur = session.activeTasks.get(msg.id) || session.pendingDirectCmds.get(msg.id);
+    if (!cur) return;
+    session.activeTasks.delete(msg.id);
+    session.pendingDirectCmds.delete(msg.id);
+    syncSessionLegacyFields(session);
     cur.resolve(
       msg.ok
         ? { ok: true, data: msg.data }
@@ -1284,18 +1502,37 @@ function handleExtMessage(ws, msg) {
       return;
     }
 
+    if (msg.event === 'session.tabs') {
+      const rawData = (msg.data && typeof msg.data === 'object') ? msg.data : msg;
+      if (rawData.busyTabCount !== undefined && Number.isFinite(Number(rawData.busyTabCount))) {
+        session.busyTabCount = Math.max(0, Math.round(Number(rawData.busyTabCount)));
+        if (session.hello) session.hello.busyTabCount = session.busyTabCount;
+      }
+      if (rawData.managedTabCount !== undefined && Number.isFinite(Number(rawData.managedTabCount))) {
+        session.managedTabCount = Math.max(0, Math.round(Number(rawData.managedTabCount)));
+        if (session.hello) session.hello.managedTabCount = session.managedTabCount;
+      }
+      if (rawData.maxPoolTabs !== undefined && Number.isInteger(Number(rawData.maxPoolTabs))) {
+        session.maxPoolTabs = Math.max(1, Number(rawData.maxPoolTabs));
+        if (session.hello) session.hello.maxPoolTabs = session.maxPoolTabs;
+      }
+      return;
+    }
+
     if (msg.event === 'task.progress') {
       const rawData = (msg.data && typeof msg.data === 'object') ? msg.data : msg;
       let targetCur = null;
-      if (session.current && (!msg.id || session.current.id === msg.id)) {
-        targetCur = session.current;
+      if (msg.id && session.activeTasks.has(msg.id)) {
+        targetCur = session.activeTasks.get(msg.id);
       } else if (msg.id) {
         for (const s of state.sessions.values()) {
-          if (s.current && s.current.id === msg.id) {
-            targetCur = s.current;
+          if (s.activeTasks.has(msg.id)) {
+            targetCur = s.activeTasks.get(msg.id);
             break;
           }
         }
+      } else if (session.activeTasks.size === 1) {
+        targetCur = session.activeTasks.values().next().value || null;
       }
       const targetTaskId = (targetCur && targetCur.taskId)
         || (typeof rawData.taskId === 'string' && rawData.taskId ? rawData.taskId : null)
@@ -1324,6 +1561,15 @@ function attachExtension(ws, req) {
     remote: req.socket.remoteAddress || '',
     hello: null,
     availableProviders: null, // null means wildcard/legacy (supports any provider)
+    tabPool: false,
+    maxPoolTabs: settings.maxPoolTabs,
+    busyTabCount: 0,
+    managedTabCount: 0,
+    activeTasks: new Map(), // cmdId -> active command entry
+    inFlightJobs: new Map(), // jobId -> reserved/running job slot
+    pendingDirectCmds: new Map(), // cmdId -> out-of-band maintenance cmd (e.g. closeOurs)
+    providerNextLaunchAt: new Map(), // provider -> earliest next staggered launch timestamp
+    exclusiveRunning: false,
     busy: false,
     current: null,
     lastAskStartedAt: 0,
@@ -1355,7 +1601,7 @@ function attachExtension(ws, req) {
       state.sessions.delete(session.sessionId);
     }
     log(`extension disconnected (${session.sessionId}); active sessions=${state.sessions.size}`);
-    failSessionCurrent(session, 'EXTENSION_DISCONNECTED', '扩展与本地中继的连接已断开');
+    failSessionActiveTasks(session, 'EXTENSION_DISCONNECTED', '扩展与本地中继的连接已断开');
     schedulePump(0);
   });
 
@@ -1367,6 +1613,8 @@ function attachExtension(ws, req) {
       version: VERSION,
       sessionId,
       heartbeatMs: HEARTBEAT_MS,
+      maxConcurrency: settings.maxConcurrency,
+      maxPoolTabs: settings.maxPoolTabs,
       pacing: { minIntervalMs: settings.minIntervalMs, jitterMs: settings.jitterMs, dailyLimit: settings.dailyLimit },
     }));
   } catch (_) { /* ignore */ }
@@ -1375,7 +1623,7 @@ function attachExtension(ws, req) {
 }
 
 // ---------------------------------------------------------------------------
-// Session Selection, Pacing & Multi-Provider / Multi-Profile Auto-Failover
+// Session Selection, Multi-Slot Concurrency, Pacing & Auto-Failover
 // ---------------------------------------------------------------------------
 function sessionAdvertisesProvider(session, provider) {
   if (!session || !session.ws || session.ws.closed) return false;
@@ -1383,7 +1631,56 @@ function sessionAdvertisesProvider(session, provider) {
   return Array.isArray(session.availableProviders) && session.availableProviders.includes(provider);
 }
 
-function selectSessionForProvider(provider, { isAsk = true, excludePairs = null, allowUnadvertisedFallback = true } = {}) {
+function sessionHasSlotForJob(session, exclusive) {
+  if (!session || !session.ws || session.ws.closed) return false;
+  if (session.exclusiveRunning) return false;
+  const maxSlots = getSessionMaxConcurrency(session);
+  if (exclusive || !session.tabPool) {
+    return session.inFlightJobs.size === 0;
+  }
+  return session.inFlightJobs.size < maxSlots;
+}
+
+function reserveSessionSlot(session, job, provider, exclusive) {
+  const now = Date.now();
+  session.inFlightJobs.set(job.id, {
+    jobId: job.id,
+    cmd: job.cmd,
+    taskId: (job.meta && job.meta.taskId) || null,
+    workerId: getJobWorkerId(job),
+    provider,
+    exclusive: !!exclusive,
+    startedAt: now,
+  });
+  if (exclusive || !session.tabPool) {
+    session.exclusiveRunning = true;
+  } else if (job.cmd === 'ask') {
+    const staggerMs = computeLaunchStaggerMs();
+    session.providerNextLaunchAt.set(provider, staggerMs > 0 ? (now + staggerMs) : 0);
+  }
+  syncSessionLegacyFields(session);
+}
+
+function releaseSessionSlot(session, jobId) {
+  if (!session) return;
+  session.inFlightJobs.delete(jobId);
+  let stillExclusive = false;
+  for (const item of session.inFlightJobs.values()) {
+    if (item.exclusive || !session.tabPool) {
+      stillExclusive = true;
+      break;
+    }
+  }
+  session.exclusiveRunning = stillExclusive;
+  syncSessionLegacyFields(session);
+}
+
+function selectSessionForProvider(provider, {
+  isAsk = true,
+  exclusive = false,
+  excludePairs = null,
+  allowUnadvertisedFallback = true,
+} = {}) {
   const now = Date.now();
   const allConnected = Array.from(state.sessions.values()).filter((s) => s.ws && !s.ws.closed);
   if (!allConnected.length) {
@@ -1404,18 +1701,24 @@ function selectSessionForProvider(provider, { isAsk = true, excludePairs = null,
     return { session: null, reason: 'no_matching_provider', minWaitMs: 0 };
   }
 
-  const idlePool = pool.filter((s) => !s.busy);
-  if (!idlePool.length) {
+  const availablePool = pool
+    .filter((s) => sessionHasSlotForJob(s, exclusive))
+    .sort((a, b) => a.inFlightJobs.size - b.inFlightJobs.size);
+
+  if (!availablePool.length) {
     return { session: null, reason: 'busy', minWaitMs: 100 };
   }
 
   if (!isAsk) {
-    return { session: idlePool[0], reason: 'ready', minWaitMs: 0 };
+    return { session: availablePool[0], reason: 'ready', minWaitMs: 0 };
   }
 
   let minWaitMs = Infinity;
-  for (const s of idlePool) {
-    const readyAt = s.pacingReadyAt || 0;
+  for (const s of availablePool) {
+    const useLegacyPostFinishPacing = !s.tabPool || exclusive;
+    const readyAt = useLegacyPostFinishPacing
+      ? (s.pacingReadyAt || 0)
+      : (s.providerNextLaunchAt.get(provider) || 0);
     const wait = readyAt - now;
     if (wait <= 0) {
       return { session: s, reason: 'ready', minWaitMs: 0 };
@@ -1426,48 +1729,62 @@ function selectSessionForProvider(provider, { isAsk = true, excludePairs = null,
   return { session: null, reason: 'pacing', minWaitMs: Number.isFinite(minWaitMs) ? Math.max(10, minWaitMs) : 100 };
 }
 
-function sendCommandOnSession(session, cmd, payload, timeoutMs, { taskId = null, onProgress = null } = {}) {
+function sendCommandOnSession(session, cmd, payload, timeoutMs, {
+  taskId = null,
+  workerId = null,
+  provider = null,
+  onProgress = null,
+  directMaintenance = false,
+} = {}) {
   const cmdId = crypto.randomUUID();
   const isAsk = cmd === 'ask';
+  const now = Date.now();
   if (isAsk) {
-    const now = Date.now();
     session.lastAskStartedAt = now;
     state.lastAskStartedAt = now;
   }
 
+  const targetMap = directMaintenance ? session.pendingDirectCmds : session.activeTasks;
+
   return new Promise((resolve) => {
     const timeoutBudget = timeoutMs + 10000 + (isAsk ? settings.minIntervalMs + settings.jitterMs : 0);
     const timer = setTimeout(() => {
-      if (session.current && session.current.id === cmdId) {
-        const cur = session.current;
-        session.current = null;
+      const cur = targetMap.get(cmdId);
+      if (cur) {
+        targetMap.delete(cmdId);
+        syncSessionLegacyFields(session);
         cur.resolve({ ok: false, error: { code: 'TIMEOUT', message: '等待扩展返回超时（' + timeoutBudget + 'ms）' } });
       }
     }, timeoutBudget);
 
-    session.current = {
+    const entry = {
       id: cmdId,
       cmd,
       taskId,
+      workerId,
+      provider,
       onProgress,
-      startedAt: Date.now(),
+      startedAt: now,
       resolve: (r) => {
         clearTimeout(timer);
         resolve(r);
       },
     };
+    targetMap.set(cmdId, entry);
+    syncSessionLegacyFields(session);
 
     try {
       session.ws.sendText(JSON.stringify({ type: 'cmd', id: cmdId, cmd, payload }));
     } catch (e) {
       clearTimeout(timer);
-      if (session.current && session.current.id === cmdId) session.current = null;
+      targetMap.delete(cmdId);
+      syncSessionLegacyFields(session);
       resolve({ ok: false, error: { code: 'SEND_FAILED', message: String((e && e.message) || e) } });
     }
   });
 }
 
-async function acquireFailoverTarget(providerChain, startIdx, triedPairs) {
+async function acquireFailoverTarget(job, providerChain, startIdx, triedPairs, exclusive) {
   const waitDeadline = Date.now() + 3000;
   for (;;) {
     let sawBusyCandidate = false;
@@ -1477,11 +1794,12 @@ async function acquireFailoverTarget(providerChain, startIdx, triedPairs) {
       const candidateProvider = providerChain[i];
       const sel = selectSessionForProvider(candidateProvider, {
         isAsk: true,
+        exclusive,
         excludePairs: triedPairs,
         allowUnadvertisedFallback: false,
       });
       if (sel.session) {
-        sel.session.busy = true;
+        reserveSessionSlot(sel.session, job, candidateProvider, exclusive);
         return { provider: candidateProvider, session: sel.session, providerIdx: i };
       }
       if (sel.reason === 'busy') {
@@ -1500,9 +1818,10 @@ async function acquireFailoverTarget(providerChain, startIdx, triedPairs) {
   }
 }
 
-async function runJobOnPool(job, initialSession, initialProvider) {
+async function runJobOnPool(job, initialSession, initialProvider, exclusive = false) {
   const isAsk = job.cmd === 'ask';
   const taskId = (job.meta && job.meta.taskId) || null;
+  const workerId = getJobWorkerId(job);
   const fallbackList = Array.isArray(job.fallbackProviders) ? job.fallbackProviders : [];
   const providerChain = [initialProvider, ...fallbackList.filter((p) => p && p !== initialProvider)];
   const triedPairs = new Set();
@@ -1531,27 +1850,37 @@ async function runJobOnPool(job, initialSession, initialProvider) {
         ...job.payload,
         provider: curProvider,
       };
+      if (isAsk && attemptPayload.maxPoolTabs === undefined) {
+        attemptPayload.maxPoolTabs = settings.maxPoolTabs;
+      }
       if (failoverHistory.length > 0 && attemptPayload.chatUrl) {
         attemptPayload.chatUrl = null;
         attemptPayload.newChat = true;
       }
 
+      const useLegacyPacing = !curSession.tabPool || exclusive;
       let result;
       try {
         result = await sendCommandOnSession(curSession, job.cmd, attemptPayload, job.timeoutMs, {
           taskId,
+          workerId,
+          provider: curProvider,
           onProgress: job.meta && job.meta.onProgress,
         });
       } finally {
         if (isAsk) {
           const fin = Date.now();
           curSession.lastAskFinishedAt = fin;
-          curSession.pacingReadyAt = computeNextPacingReadyAt(fin);
+          if (useLegacyPacing) {
+            curSession.pacingReadyAt = computeNextPacingReadyAt(fin);
+          }
           curSession.asksCompleted += 1;
           state.lastAskFinishedAt = fin;
         }
-        await sleep(150);
-        curSession.busy = false;
+        if (useLegacyPacing) {
+          await sleep(150);
+        }
+        releaseSessionSlot(curSession, job.id);
         schedulePump(0);
       }
 
@@ -1565,7 +1894,7 @@ async function runJobOnPool(job, initialSession, initialProvider) {
         break;
       }
 
-      const nextTarget = await acquireFailoverTarget(providerChain, curProviderIdx, triedPairs);
+      const nextTarget = await acquireFailoverTarget(job, providerChain, curProviderIdx, triedPairs, exclusive);
       if (!nextTarget) {
         break;
       }
@@ -1591,8 +1920,8 @@ async function runJobOnPool(job, initialSession, initialProvider) {
       curProviderIdx = nextTarget.providerIdx;
     }
   } catch (e) {
-    if (curSession && curSession.busy) {
-      curSession.busy = false;
+    if (curSession) {
+      releaseSessionSlot(curSession, job.id);
       schedulePump(0);
     }
     finalResult = {
@@ -1622,6 +1951,18 @@ async function runJobOnPool(job, initialSession, initialProvider) {
     job.meta.finalProvider = curProvider;
     job.meta.finalSessionId = curSession ? curSession.sessionId : null;
     job.meta.failoverHistory = failoverHistory;
+    if (typeof job.meta.onComplete === 'function') {
+      try {
+        job.meta.onComplete(finalResult);
+      } catch (err) {
+        log('job onComplete error', taskId || job.id, err);
+      }
+    }
+  }
+
+  if (workerId && state.activeWorkerJobs.get(workerId) === job.id) {
+    state.activeWorkerJobs.delete(workerId);
+    schedulePump(0);
   }
 
   job.resolve(finalResult);
@@ -1645,6 +1986,28 @@ function enqueue(cmd, payload, timeoutMs, meta = null, fallbackProviders = []) {
     job.resolve = resolve;
     state.queue.push(job);
     pump();
+  });
+}
+
+function triggerOnDemandWorkerBrowserIfNeeded(desiredProvider) {
+  if (state.autoLaunchInFlight) return;
+  const now = Date.now();
+  if (now - state.lastAutoLaunchAttemptAt < 10000) return;
+  const wbStatus = browserManager.getStatus();
+  if (wbStatus.running || !settings.workerBrowserAutoLaunch) return;
+
+  state.autoLaunchInFlight = true;
+  state.lastAutoLaunchAttemptAt = now;
+  log(`auto-launching dedicated worker browser on demand (provider=${desiredProvider})`);
+  browserManager.start({
+    minimized: settings.workerBrowserMinimized,
+    keepAlive: settings.workerBrowserKeepAlive,
+    openConsole: false,
+    openProviders: [desiredProvider || 'gemini'],
+  }).catch((err) => {
+    log('on-demand worker-browser start error:', err && err.message);
+  }).finally(() => {
+    state.autoLaunchInFlight = false;
   });
 }
 
@@ -1676,9 +2039,17 @@ function pump() {
       continue;
     }
 
+    const desiredProvider = normalizeProvider(job.payload && job.payload.provider, 'gemini') || 'gemini';
+
     if (state.sessions.size === 0) {
+      const wbRunning = browserManager.getStatus().running;
+      const autoLaunchActive = settings.workerBrowserAutoLaunch === true || wbRunning;
+      if (settings.workerBrowserAutoLaunch === true && !wbRunning) {
+        triggerOnDemandWorkerBrowserIfNeeded(desiredProvider);
+      }
+      const connectWaitBudgetMs = autoLaunchActive ? 12000 : 20000;
       const waited = now - job.enqueuedAt;
-      if (waited >= 20000) {
+      if (waited >= connectWaitBudgetMs) {
         state.queue.splice(i, 1);
         i--;
         job.resolve({
@@ -1690,13 +2061,20 @@ function pump() {
         });
         continue;
       }
-      minWakeMs = Math.min(minWakeMs, Math.min(250, 20000 - waited));
+      minWakeMs = Math.min(minWakeMs, Math.min(250, connectWaitBudgetMs - waited));
       continue;
     }
 
-    const desiredProvider = normalizeProvider(job.payload && job.payload.provider, 'gemini') || 'gemini';
+    // Serialize tasks sharing the exact same workerId while allowing distinct workers to dispatch in parallel
+    const workerId = getJobWorkerId(job);
+    if (workerId && state.activeWorkerJobs.has(workerId)) {
+      continue;
+    }
+
+    const exclusive = isSharedTabSyncAsk(job);
     let sel = selectSessionForProvider(desiredProvider, {
       isAsk,
+      exclusive,
       excludePairs: null,
       allowUnadvertisedFallback: job.fallbackProviders.length === 0,
     });
@@ -1706,7 +2084,7 @@ function pump() {
     let chosenProvider = desiredProvider;
     if (!sel.session && sel.reason === 'no_matching_provider' && isAsk && job.fallbackProviders.length > 0) {
       for (const fb of job.fallbackProviders) {
-        const fbSel = selectSessionForProvider(fb, { isAsk, excludePairs: null, allowUnadvertisedFallback: false });
+        const fbSel = selectSessionForProvider(fb, { isAsk, exclusive, excludePairs: null, allowUnadvertisedFallback: false });
         if (fbSel.session) {
           sel = fbSel;
           chosenProvider = fb;
@@ -1731,17 +2109,20 @@ function pump() {
           break;
         }
       }
-      // If still no session advertises any provider in the chain (e.g. browser has 0 provider tabs open yet), fall back to any idle session
+      // If still no session advertises any provider in the chain (e.g. browser has 0 provider tabs open yet), fall back to any available session
       if (!sel.session && sel.reason === 'no_matching_provider') {
-        sel = selectSessionForProvider(desiredProvider, { isAsk, excludePairs: null, allowUnadvertisedFallback: true });
+        sel = selectSessionForProvider(desiredProvider, { isAsk, exclusive, excludePairs: null, allowUnadvertisedFallback: true });
       }
     }
 
     if (sel.session) {
       state.queue.splice(i, 1);
       i--;
-      sel.session.busy = true;
-      runJobOnPool(job, sel.session, chosenProvider);
+      if (workerId) {
+        state.activeWorkerJobs.set(workerId, job.id);
+      }
+      reserveSessionSlot(sel.session, job, chosenProvider, exclusive);
+      runJobOnPool(job, sel.session, chosenProvider, exclusive);
       continue;
     }
 
@@ -1935,6 +2316,9 @@ async function submitAsyncTask(body, { forcedWorker = null, forceFollowup = fals
   const payload = {
     prompt: task.wrappedPrompt,
     provider,
+    workerId: task.workerId,
+    isolateTab: true,
+    maxPoolTabs: settings.maxPoolTabs,
     model: task.model || undefined,
     thinkingLevel: task.thinkingLevel || undefined,
     mode: task.mode || undefined,
@@ -1947,12 +2331,29 @@ async function submitAsyncTask(body, { forcedWorker = null, forceFollowup = fals
     autoAllow: body.autoAllow !== false,
   };
 
+  let taskCompletedOnce = false;
+  const finalizeAsyncTask = (result) => {
+    if (taskCompletedOnce) return;
+    taskCompletedOnce = true;
+    const currentTask = taskStore.getTask(task.taskId);
+    if (currentTask && currentTask.status === 'cancelled') return;
+    const latestHistory = Array.isArray(currentTask && currentTask.failoverHistory) && currentTask.failoverHistory.length > 0
+      ? currentTask.failoverHistory
+      : jobMeta.failoverHistory;
+    taskStore.completeTask(task.taskId, result, {
+      provider: jobMeta.finalProvider,
+      sessionId: jobMeta.finalSessionId,
+      failoverHistory: latestHistory,
+    });
+  };
+
   const jobMeta = {
     taskId: task.taskId,
     workerId: task.workerId,
     explicitNewChat,
     attachmentMeta: attCheck.items,
     onStart: (job, session, activeProvider) => {
+      job.payload.maxPoolTabs = settings.maxPoolTabs;
       if (!job.meta.explicitNewChat && !job.payload.chatUrl) {
         const w = taskStore.getWorker(job.meta.workerId);
         if (w && w.geminiUrl && (!w.provider || w.provider === activeProvider)) {
@@ -1968,27 +2369,24 @@ async function submitAsyncTask(body, { forcedWorker = null, forceFollowup = fals
         provider: activeProvider,
       });
     },
+    onComplete: (result) => {
+      finalizeAsyncTask(result);
+    },
   };
 
   enqueue('ask', payload, timeoutMs, jobMeta, fbCheck.list).then((result) => {
-    const currentTask = taskStore.getTask(task.taskId);
-    if (currentTask && currentTask.status === 'cancelled') return;
-    const latestHistory = Array.isArray(currentTask && currentTask.failoverHistory) && currentTask.failoverHistory.length > 0
-      ? currentTask.failoverHistory
-      : jobMeta.failoverHistory;
-    taskStore.completeTask(task.taskId, result, {
-      provider: jobMeta.finalProvider,
-      sessionId: jobMeta.finalSessionId,
-      failoverHistory: latestHistory,
-    });
+    finalizeAsyncTask(result);
   }).catch((err) => {
     log('async task handler error', task.taskId, err);
-    const currentTask = taskStore.getTask(task.taskId);
-    if (currentTask && currentTask.status !== 'cancelled') {
-      taskStore.completeTask(task.taskId, {
-        ok: false,
-        error: { code: 'INTERNAL_ERROR', message: String((err && err.message) || err) },
-      });
+    if (!taskCompletedOnce) {
+      taskCompletedOnce = true;
+      const currentTask = taskStore.getTask(task.taskId);
+      if (currentTask && currentTask.status !== 'cancelled') {
+        taskStore.completeTask(task.taskId, {
+          ok: false,
+          error: { code: 'INTERNAL_ERROR', message: String((err && err.message) || err) },
+        });
+      }
     }
   });
 
@@ -2241,22 +2639,61 @@ const server = http.createServer(async (req, res) => {
       const sessionsList = Array.from(state.sessions.values());
       const connected = sessionsList.length > 0;
       const primary = sessionsList[0] || null;
-      const runningSession = sessionsList.find((s) => s.current) || null;
-      const extensionSessions = sessionsList.map((s) => ({
-        sessionId: s.sessionId,
-        connectedAt: s.connectedAt,
-        remote: s.remote,
-        hello: s.hello,
-        version: (s.hello && s.hello.version) || null,
-        availableProviders: s.availableProviders,
-        busy: !!s.busy,
-        current: s.current
-          ? { id: s.current.id, cmd: s.current.cmd, taskId: s.current.taskId, startedAt: s.current.startedAt }
-          : null,
-        lastAskStartedAt: s.lastAskStartedAt || null,
-        lastAskFinishedAt: s.lastAskFinishedAt || null,
-        asksCompleted: s.asksCompleted || 0,
-      }));
+      const runningSession = sessionsList.find((s) => s.current || s.activeTasks.size > 0) || null;
+      const activeTaskIds = [];
+      let inFlightCount = 0;
+      let totalBusyTabCount = 0;
+      let totalManagedTabCount = 0;
+
+      const extensionSessions = sessionsList.map((s) => {
+        const activeItems = Array.from(s.activeTasks.values()).map((a) => ({
+          id: a.id,
+          cmd: a.cmd,
+          taskId: a.taskId,
+          workerId: a.workerId || null,
+          provider: a.provider || null,
+          startedAt: a.startedAt,
+        }));
+        for (const item of activeItems) {
+          if (item.taskId && !activeTaskIds.includes(item.taskId)) {
+            activeTaskIds.push(item.taskId);
+          }
+        }
+        const activeCount = Math.max(s.activeTasks.size, s.inFlightJobs.size);
+        inFlightCount += activeCount;
+        const sessMaxConcurrency = getSessionMaxConcurrency(s);
+        const effBusyTabs = Math.max(s.busyTabCount || 0, s.activeTasks.size);
+        const effManagedTabs = s.managedTabCount || 0;
+        totalBusyTabCount += effBusyTabs;
+        totalManagedTabCount += effManagedTabs;
+        const firstCur = s.current || activeItems[0] || null;
+
+        return {
+          sessionId: s.sessionId,
+          connectedAt: s.connectedAt,
+          remote: s.remote,
+          hello: s.hello,
+          version: (s.hello && s.hello.version) || null,
+          availableProviders: s.availableProviders,
+          tabPool: !!s.tabPool,
+          maxConcurrency: sessMaxConcurrency,
+          maxPoolTabs: s.maxPoolTabs || settings.maxPoolTabs,
+          activeCount,
+          busyTabCount: effBusyTabs,
+          managedTabCount: effManagedTabs,
+          activeTasks: activeItems,
+          busy: !!s.busy,
+          atCapacity: !sessionHasSlotForJob(s, false),
+          current: firstCur
+            ? { id: firstCur.id, cmd: firstCur.cmd, taskId: firstCur.taskId, startedAt: firstCur.startedAt }
+            : null,
+          lastAskStartedAt: s.lastAskStartedAt || null,
+          lastAskFinishedAt: s.lastAskFinishedAt || null,
+          asksCompleted: s.asksCompleted || 0,
+        };
+      });
+
+      const primaryCurrent = runningSession && runningSession.current ? runningSession.current : null;
 
       sendJson(res, 200, {
         ok: true,
@@ -2270,20 +2707,31 @@ const server = http.createServer(async (req, res) => {
               connectedAt: primary.connectedAt,
               hello: primary.hello,
               availableProviders: primary.availableProviders,
+              tabPool: !!primary.tabPool,
+              activeCount: Math.max(primary.activeTasks.size, primary.inFlightJobs.size),
+              maxConcurrency: getSessionMaxConcurrency(primary),
+              busyTabCount: Math.max(primary.busyTabCount || 0, primary.activeTasks.size),
+              managedTabCount: primary.managedTabCount || 0,
               busy: !!primary.busy,
             }
             : null,
           extensionSessions,
-          current: runningSession && runningSession.current
+          current: primaryCurrent
             ? {
-              id: runningSession.current.id,
-              cmd: runningSession.current.cmd,
-              startedAt: runningSession.current.startedAt,
+              id: primaryCurrent.id,
+              cmd: primaryCurrent.cmd,
+              startedAt: primaryCurrent.startedAt,
               sessionId: runningSession.sessionId,
             }
             : null,
           queueLength: state.queue.length,
-          activeTaskId: (runningSession && runningSession.current && runningSession.current.taskId) || null,
+          inFlightCount,
+          maxConcurrency: settings.maxConcurrency,
+          maxPoolTabs: settings.maxPoolTabs,
+          busyTabCount: totalBusyTabCount,
+          managedTabCount: totalManagedTabCount,
+          activeTaskId: (primaryCurrent && primaryCurrent.taskId) || activeTaskIds[0] || null,
+          activeTaskIds,
           queuedTaskCount: state.queue.filter((j) => j.meta && j.meta.taskId).length,
           workerCount: taskStore.workerCount(),
           worktreeCount: taskStore.listWorktrees().length,
@@ -2301,6 +2749,12 @@ const server = http.createServer(async (req, res) => {
           externalConnector: settings.externalConnector || '',
           externalConnectorUrl: settings.externalConnectorUrl || '',
           prefixScope: settings.prefixScope,
+          workerBrowserPreferred: settings.workerBrowserPreferred,
+          workerBrowserMinimized: !!settings.workerBrowserMinimized,
+          workerBrowserKeepAlive: !!settings.workerBrowserKeepAlive,
+          workerBrowserAutoLaunch: !!settings.workerBrowserAutoLaunch,
+          workerBrowserProfileDir: settings.workerBrowserProfileDir || '',
+          workerBrowser: browserManager.getStatus(),
           workspaceDir: settings.workspaceDir || process.cwd(),
           remoteMcpPort: settings.remoteMcpPort,
           remoteMcpRunning: isRemoteMcpRunning(),
@@ -2335,6 +2789,114 @@ const server = http.createServer(async (req, res) => {
       const result = applyConfigPatch(body);
       if (!result.ok) { sendJson(res, 400, result); return; }
       sendJson(res, 200, result);
+      return;
+    }
+
+    // -----------------------------------------------------------------------
+    // Dedicated Managed Worker Browser & Background Tab Pool Lifecycle API
+    // -----------------------------------------------------------------------
+    if (req.method === 'GET' && pathname === '/worker-browser/status') {
+      sendJson(res, 200, { ok: true, data: browserManager.getStatus() });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/worker-browser/start') {
+      let body = {};
+      try { body = await readJson(req); } catch (e) {
+        const status = e && e.statusCode ? e.statusCode : 400;
+        sendJson(res, status, { ok: false, error: { code: (e && e.code) || 'BAD_REQUEST', message: String((e && e.message) || e) } });
+        return;
+      }
+      const opts = (body && typeof body === 'object' && !Array.isArray(body)) ? body : {};
+      const dryRun = opts.dryRun === true;
+      if (!dryRun) {
+        let changed = false;
+        const rawPref = opts.preferred !== undefined ? opts.preferred : opts.browser;
+        if (typeof rawPref === 'string' && SUPPORTED_BROWSER_PREFERENCES.includes(rawPref.trim().toLowerCase())) {
+          settings.workerBrowserPreferred = rawPref.trim().toLowerCase();
+          changed = true;
+        }
+        if (typeof opts.keepAlive === 'boolean') {
+          settings.workerBrowserKeepAlive = opts.keepAlive;
+          changed = true;
+        }
+        if (typeof opts.profileDir === 'string' && opts.profileDir.trim() && opts.profileDir.trim().length <= 2000) {
+          settings.workerBrowserProfileDir = path.resolve(opts.profileDir.trim());
+          changed = true;
+        }
+        if (changed) {
+          taskStore.updateSettings(settings);
+        }
+      }
+      const startRes = await browserManager.start({
+        preferred: opts.preferred || opts.browser || settings.workerBrowserPreferred,
+        binary: typeof opts.binary === 'string' ? opts.binary : '',
+        profileDir: typeof opts.profileDir === 'string' && opts.profileDir.trim()
+          ? opts.profileDir.trim()
+          : settings.workerBrowserProfileDir,
+        minimized: typeof opts.minimized === 'boolean' ? opts.minimized : settings.workerBrowserMinimized,
+        keepAlive: typeof opts.keepAlive === 'boolean' ? opts.keepAlive : settings.workerBrowserKeepAlive,
+        openProviders: opts.openProviders,
+        openConsole: opts.openConsole,
+        dryRun,
+      });
+      if (!startRes.ok) {
+        sendJson(res, startRes.status || 500, { ok: false, error: startRes.error, data: startRes.data || browserManager.getStatus() });
+        return;
+      }
+      sendJson(res, 200, { ok: true, ...startRes, data: startRes });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/worker-browser/stop') {
+      let body = {};
+      try { body = await readJson(req); } catch (_) { /* body optional */ }
+      const disableKeepAlive = !(body && body.disableKeepAlive === false);
+      if (disableKeepAlive && settings.workerBrowserKeepAlive) {
+        settings.workerBrowserKeepAlive = false;
+        taskStore.updateSettings(settings);
+      }
+      const stopRes = await browserManager.stop({ disableKeepAlive });
+      sendJson(res, 200, { ok: true, ...stopRes, data: stopRes });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/extension/close-idle-tabs') {
+      let body = {};
+      try { body = await readJson(req); } catch (_) { /* body optional */ }
+      const force = Boolean(body && body.force === true);
+      const connectedSessions = Array.from(state.sessions.values()).filter((s) => s.ws && !s.ws.closed);
+      if (!connectedSessions.length) {
+        sendJson(res, 200, {
+          ok: true,
+          data: { closedCount: 0, connectedSessions: 0, sessions: [] },
+        });
+        return;
+      }
+      const perSession = await Promise.all(
+        connectedSessions.map(async (s) => {
+          const r = await sendCommandOnSession(s, 'closeOurs', { force }, 10000, { directMaintenance: true });
+          const closed = r && r.ok && r.data
+            ? (Number(r.data.closedCount ?? r.data.closed ?? (Array.isArray(r.data.closedTabs) ? r.data.closedTabs.length : 0)) || 0)
+            : 0;
+          return {
+            sessionId: s.sessionId,
+            ok: !!(r && r.ok),
+            closedCount: closed,
+            data: r && r.data ? r.data : null,
+            error: r && !r.ok ? r.error : null,
+          };
+        })
+      );
+      const totalClosed = perSession.reduce((acc, x) => acc + (x.closedCount || 0), 0);
+      sendJson(res, 200, {
+        ok: true,
+        data: {
+          closedCount: totalClosed,
+          connectedSessions: connectedSessions.length,
+          sessions: perSession,
+        },
+      });
       return;
     }
 
@@ -2571,6 +3133,8 @@ const server = http.createServer(async (req, res) => {
       const attCheck = validateAttachments(body.attachments);
       if (!attCheck.ok) { sendJson(res, attCheck.status, { ok: false, error: attCheck.error }); return; }
       const timeoutMs = clamp(Number(body.timeoutMs) || DEFAULT_TIMEOUT_MS, 5000, 600000);
+      const newChat = body.newChat === true;
+      const newTab = body.newTab === true;
       const payload = {
         prompt,
         provider,
@@ -2578,8 +3142,10 @@ const server = http.createServer(async (req, res) => {
         thinkingLevel: (typeof body.thinkingLevel === 'string' && body.thinkingLevel.trim()) ? body.thinkingLevel.trim().slice(0, 50) : undefined,
         mode,
         timeoutMs,
-        newChat: body.newChat === true,
-        newTab: body.newTab === true,
+        newChat,
+        newTab,
+        isolateTab: Boolean(newChat || newTab),
+        maxPoolTabs: settings.maxPoolTabs,
         debug: body.debug === true,
         autoAllow: body.autoAllow !== false,
         stableMs: body.stableMs != null ? Number(body.stableMs) : undefined,
@@ -2904,17 +3470,27 @@ server.on('error', (e) => {
 server.listen(PORT, HOST, () => {
   console.log('Gemini Bridge relay v' + VERSION);
   console.log('  Web UI   : http://' + HOST + ':' + PORT + '/');
-  console.log('  HTTP API : http://' + HOST + ':' + PORT + '  (GET /status, GET|POST /config, GET|POST|DELETE /projects, GET|POST|DELETE /worktrees, POST /tasks, GET /tasks/:id/wait|stream, POST /ask, POST /probe)');
+  console.log('  HTTP API : http://' + HOST + ':' + PORT + '  (GET /status, GET|POST /config, GET|POST /worker-browser/*, GET|POST|DELETE /projects, GET|POST|DELETE /worktrees, POST /tasks, GET /tasks/:id/wait|stream, POST /ask, POST /probe)');
   console.log('  Gateway  : http://' + HOST + ':' + PORT + '/v1  (GET /v1/models, POST /v1/chat/completions, POST /v1/messages)');
-  console.log('  Extension: ws://' + HOST + ':' + PORT + '/ws');
+  console.log('  Extension: ws://' + HOST + ':' + PORT + '/ws  (maxConcurrency=' + settings.maxConcurrency + ', maxPoolTabs=' + settings.maxPoolTabs + ')');
   console.log('  Pacing   : ask interval ' + settings.minIntervalMs + 'ms + random 0..' + settings.jitterMs + 'ms, daily limit ' + (settings.dailyLimit > 0 ? settings.dailyLimit : 'unlimited'));
   console.log('  Workspace: ' + settings.workspaceDir + ' (remote-mcp port ' + settings.remoteMcpPort + ', mode ' + (settings.remoteMcpReadOnly ? 'READ-ONLY' : 'FULL ACCESS') + ')');
   console.log('  Token    : ' + (TOKEN ? 'required (GB_TOKEN)' : 'not set (loopback + Origin/CSRF guarded)'));
-  console.log('等待浏览器扩展连接…（支持多浏览器配置会话池与自动故障转移：Gemini / ChatGPT / Claude / DeepSeek / Kimi / Grok）');
+  console.log('等待浏览器扩展连接…（支持专用工作浏览器 + 多标签并发池 + 自动故障转移：Gemini / ChatGPT / Claude / DeepSeek / Kimi / Grok）');
+  if (settings.workerBrowserKeepAlive === true && process.env.GB_DISABLE_BROWSER_AUTOSTART !== '1') {
+    browserManager.start({
+      minimized: settings.workerBrowserMinimized,
+      keepAlive: true,
+      openConsole: false,
+    }).catch((err) => {
+      log('startup worker-browser auto-start failed:', err && err.message);
+    });
+  }
 });
 
 function shutdown() {
   log('shutting down');
+  browserManager.shutdown();
   tunnelManager.killSync();
   killRemoteMcpSync();
   server.close();

@@ -6,7 +6,7 @@ description: >-
 
 # Gemini Bridge (v0.5.1)
 
-Zero-dependency, 100% self-contained local bridge that turns real logged-in **Gemini** (`gemini.google.com`), **ChatGPT** (`chatgpt.com`), **Claude** (`claude.ai`), **DeepSeek** (`chat.deepseek.com`), **Kimi** (`kimi.com` / `kimi.moonshot.cn`), and **Grok** (`grok.com`) browser tabs into autonomous async subagents/workers exposed over **Local Stdio MCP** (`mcp/server.mjs`, 6 tools with lazy relay autostart & live progress notifications), **OpenAI & Anthropic Local `/v1` Gateway** (`relay/gateway.mjs`), **HTTP + Local Web Console** (`http://127.0.0.1:8765/`), and **Unified CLI** (`npx gemini-bridge` / `scripts/cli.mjs` & `agent/ask.mjs`) — paired with a **Relay-Native Git Worktree Manager** (`relay/worktree.mjs`) and a **Pluggable / Hybrid Web-to-Local Workspace MCP Architecture** supporting BOTH **1-click reuse of third-party external MCP connectors** (such as `@webcodex`, `@filesystem`, `@desktop-commander`) AND `gemini-bridge`'s **Built-in Streamable HTTP Workspace MCP Server** (`remote-mcp/server.mjs` + `remote-mcp/oauth.mjs`) with OAuth 2.0 PKCE, Public Tunnel Owner Token verification, Read-Only safety mode, Multi-Project Inventory, Managed Cloudflare Tunnel, and a Live Audit Log & Diff Viewer. No cookies are extracted and no undocumented web APIs are called.
+Zero-dependency, 100% self-contained local bridge that turns real logged-in **Gemini** (`gemini.google.com`), **ChatGPT** (`chatgpt.com`), **Claude** (`claude.ai`), **DeepSeek** (`chat.deepseek.com`), **Kimi** (`kimi.com` / `kimi.moonshot.cn`), and **Grok** (`grok.com`) browser tabs into autonomous async subagents/workers exposed over **Local Stdio MCP** (`mcp/server.mjs`, 6 tools with lazy relay autostart & live progress notifications), **OpenAI & Anthropic Local `/v1` Gateway** (`relay/gateway.mjs`), **HTTP + Bilingual (`EN` / `中文`) Local Web Console** (`http://127.0.0.1:8765/`), and **Unified CLI** (`npx gemini-bridge` / `scripts/cli.mjs` & `agent/ask.mjs`) — powered by a **Dedicated Managed Worker Browser** (`relay/browser.mjs`, `~/.gemini-bridge/browser-profile` with 24/7 keepalive watchdog and zero CDP flags), a **Multi-Tab Concurrent Worker Pool** (`maxConcurrency` default `3`, two-stage staggered launch lock, human-tab non-hijacking, `/u/<N>/` Google multi-account inheritance, and LRU background tab recycling), a **Relay-Native Git Worktree Manager** (`relay/worktree.mjs`), and a **Pluggable / Hybrid Web-to-Local Workspace MCP Architecture** supporting BOTH **1-click reuse of third-party external MCP connectors** (such as `@webcodex`, `@filesystem`, `@desktop-commander`) AND `gemini-bridge`'s **Built-in Streamable HTTP Workspace MCP Server** (`remote-mcp/server.mjs` + `remote-mcp/oauth.mjs`) with OAuth 2.0 PKCE, Public Tunnel Owner Token verification, Read-Only safety mode, Multi-Project Inventory, Managed Cloudflare Tunnel, and a Live Audit Log & Diff Viewer. No cookies are extracted and no undocumented web APIs are called.
 
 ---
 
@@ -39,19 +39,20 @@ When a user says **"deploy/install/set up gemini-bridge"** (or before first use 
    # Or via npx / unified CLI:
    npx gemini-bridge setup --json
    ```
-   - Optional flags: `--workspace <dir>`, `--connector <@webcodex|builtin|none>`, `--prefix-scope <coding|always>`, `--prefix @workspace`, `--agent auto|antigravity|cursor|claude|codex|all|none`, `--port 8765`, `--daemon` (install OS login service via `systemd --user` / `launchd` / Windows startup), `--generate-token`. `setup.mjs` also safely reports `detectedExternalMcps` (server names only, zero secrets).
+   - Optional flags: `--workspace <dir>`, `--connector <@webcodex|builtin|none>`, `--prefix-scope <coding|always>`, `--prefix @workspace`, `--max-concurrency <1..8>`, `--launch-browser`, `--keepalive-browser`, `--agent auto|antigravity|cursor|claude|codex|all|none`, `--port 8765`, `--daemon` (install OS login service via `systemd --user` / `launchd` / Windows startup), `--generate-token`. `setup.mjs` also safely reports `detectedExternalMcps` (server names only, zero secrets).
    - **Automatic port discovery (`extension/relay-defaults.json`)**: If port `8765` is busy, `setup.mjs` picks a free port, updates `extension/relay-defaults.json`, starts `relay/server.mjs`, merges `gemini-bridge-worker` into MCP configs, and installs `SKILL.md`. The MV3 extension reads `extension/relay-defaults.json` automatically with zero manual popup editing.
    - **Optional host slash-commands & lightweight subagents**: Run `node <dir>/scripts/cli.mjs plugin install` (`npx gemini-bridge plugin install`) to install `/gb`, `/gb-gemini`, `/gb-chatgpt`, `/gb-research` skills/commands for Antigravity and Claude Code (including Claude Code's `haiku` forwarder `~/.claude/agents/gb-worker.md`).
-2. **If `extensionConnected` is `false` (connect browser session)**:
-   - Offer to launch a dedicated extension-enabled browser profile directly:
+2. **If `extensionConnected` is `false` (start Dedicated Managed Worker Browser or connect existing browser)**:
+   - Launch or manage the **Dedicated Managed Worker Browser** (`~/.gemini-bridge/browser-profile`, auto-preferring `Edge -> Chromium -> Brave -> Chrome`, with anti-background-throttling flags and **strictly NO `--remote-debugging-port`, `--enable-automation`, or `--headless`** so daily browsing stays isolated and Google/Cloudflare login passes cleanly):
      ```bash
+     node <dir>/scripts/cli.mjs browser start --browser auto --minimized
+     # Or open a visible first-time login window (also available via "Open Login Window" in the Web Console):
      node <dir>/scripts/cli.mjs launch-browser --provider gemini
      ```
-     *(Uses `--load-extension=<dir>/extension` on a dedicated profile and NEVER passes `--remote-debugging-port`, keeping Google/OpenAI/Anthropic login completely unblocked!)*
-   - Or guide the user to load unpacked manually in their main Chrome/Edge (`chrome://extensions` → **Developer mode** → **Load unpacked** → `<dir>/extension`, or build a zip via `node <dir>/scripts/cli.mjs pack-extension`) and sign in to `gemini.google.com`, `chatgpt.com`, `claude.ai`, `chat.deepseek.com`, `kimi.com`, or `grok.com`. Multiple browser profiles can connect simultaneously (`extensionSessions` pool).
+   - Or guide the user to load unpacked manually in their main Chrome/Edge (`chrome://extensions` → **Developer mode** → **Load unpacked** → `<dir>/extension`, or build a zip via `node <dir>/scripts/cli.mjs pack-extension`) and sign in to `gemini.google.com`, `chatgpt.com`, `claude.ai`, `chat.deepseek.com`, `kimi.com`, or `grok.com`. Multiple browser profiles can connect simultaneously (`extensionSessions` pool), and each `tabPool: true` session runs up to `maxConcurrency` (default `3`) background worker tabs in parallel without ever hijacking human foreground tabs (preserving Google `/u/<N>/` multi-account paths automatically).
 3. **Open the Local Web Console & Connect Built-in Workspace MCP (for autonomous coding)**:
-   - Open the Web Console (`http://127.0.0.1:8765/` or the auto-discovered port):
-     - Monitor connected browser sessions (`extensionSessions`), quota bar, live streaming `task.progress` (`phase`, `thoughtSummary`, `partialText`), **Git Worktrees** (live colorized diff, 1-click merge & delete), and **Local `/v1` IDE Gateway** endpoints.
+   - Open the Bilingual (`EN` / `中文`) Web Console (`http://127.0.0.1:8765/` or the auto-discovered port):
+     - Control the **Dedicated Worker Browser & Multi-Tab Pool (`#workerBrowserPanel`)** (live `RUNNING (PID ...)` state, 24/7 keepalive watchdog, auto-launch on task, concurrency slot meter `inFlightCount / maxConcurrency`, **Open Login Window**, and **Recycle Idle Tabs**), monitor connected browser sessions (`extensionSessions` with `tabPool` & active/managed tab badges), quota bar, live streaming `task.progress` (`phase`, `thoughtSummary`, `partialText`), **Git Worktrees** (live colorized diff, 1-click merge & delete), and **Local `/v1` IDE Gateway** endpoints.
      - Start **Built-in Workspace MCP** (`127.0.0.1:8766`) and click **Start Tunnel** for a zero-account Cloudflare Quick Tunnel (or Named Tunnel via `GB_TUNNEL_TOKEN` + `GB_TUNNEL_PUBLIC_URL`), then register `https://<tunnel>/mcp` (OAuth 2.0 PKCE — enter the console's **Workspace Owner Token** when approving `/oauth/authorize` over a public tunnel!), `https://<tunnel>/s/<token>/mcp`, or Bearer Token in your web provider.
 4. **Verify end-to-end readiness**:
    ```bash
@@ -136,18 +137,20 @@ When a user says **"deploy/install/set up gemini-bridge"** (or before first use 
 - `gemini_worker_list`: List workers and recent tasks.
 - `gemini_worker_cancel`: Cancel a queued `taskId`.
 
-### Relay Connector, Worktree & Local `/v1` Gateway Endpoints (`http://127.0.0.1:8765`)
-- Connectors & Config: `GET /connectors/detect`, `GET /config`, `POST /config` (`workspaceMcpMode`, `externalConnector`, `externalConnectorUrl`, `prefixScope`)
+### Relay Worker Browser, Connector, Worktree & Local `/v1` Gateway Endpoints (`http://127.0.0.1:8765`)
+- Dedicated Worker Browser & Tab Pool: `GET /worker-browser/status`, `POST /worker-browser/start`, `POST /worker-browser/stop`, `POST /extension/close-idle-tabs`
+- Connectors & Config: `GET /connectors/detect`, `GET /config`, `POST /config` (`maxConcurrency`, `maxPoolTabs`, `workerBrowserPreferred`, `workerBrowserMinimized`, `workerBrowserKeepAlive`, `workerBrowserAutoLaunch`, `workspaceMcpMode`, `externalConnector`, `externalConnectorUrl`, `prefixScope`)
 - Worktrees: `GET /worktrees`, `GET /worktrees/:id/diff`, `POST /worktrees/:id/merge`, `DELETE /worktrees/:id`
 - Task Stream: `GET /tasks/:id/wait`, `GET /tasks/:id/stream` (SSE `event: progress` & `event: done`)
 - Local `/v1` IDE Gateway: `GET /v1/models`, `POST /v1/chat/completions` (JSON + SSE), `POST /v1/messages` (JSON + SSE with `thinking` blocks), `POST /v1/messages/count_tokens`
 
 ### Unified CLI Commands
 ```bash
-npx gemini-bridge setup [--workspace <dir>] [--connector <@webcodex|builtin|none>] [--prefix-scope <coding|always>] [--prefix @workspace] [--daemon] [--json]
+npx gemini-bridge setup [--workspace <dir>] [--connector <@webcodex|builtin|none>] [--prefix-scope <coding|always>] [--prefix @workspace] [--max-concurrency <1..8>] [--launch-browser] [--keepalive-browser] [--daemon] [--json]
+npx gemini-bridge browser <start|stop|status> [--browser auto|edge|chrome|chromium|brave] [--minimized] [--keepalive] [--json]
 npx gemini-bridge plugin <install|uninstall|status> [--target-home <dir>] [--json]
 npx gemini-bridge daemon <install|uninstall|status>
-npx gemini-bridge launch-browser [--provider gemini|chatgpt|claude|deepseek|kimi|grok] [--profile-dir <dir>] [--dry-run]
+npx gemini-bridge launch-browser [--browser auto|edge|chrome|chromium|brave] [--minimized] [--provider gemini|chatgpt|claude|deepseek|kimi|grok] [--profile-dir <dir>] [--dry-run] [--json]
 npx gemini-bridge pack-extension [--out <zipPath>]
 
 node <dir>/agent/ask.mjs --submit [--wait] [--stream] [--connector @webcodex|builtin|none] [--project-dir <dir>] [--coding] [--provider gemini|chatgpt|claude|deepseek|kimi|grok] [--fallback chatgpt,claude] [--mode default|deep_research|canvas|web_search] [--model Neon] [--thinking-level high] [--prefix @workspace] [--file <path>] [--worktree <path>] "Task"
@@ -162,9 +165,9 @@ node <dir>/agent/ask.mjs --probe-models
 
 ---
 
-## 5. Rate Limits & Risk-Control Rules
+## 5. Concurrency, Rate Limits & Risk-Control Rules
 
-- **Per-session single concurrency**: Each connected browser profile session enforces `concurrency = 1` (multiple distinct browser sessions in the pool pace independently).
-- **Randomized cooldown**: Defaults to 15–30s between requests (`GB_MIN_INTERVAL_MS=15000`, `GB_JITTER_MS=15000`); hot-editable in the Local Web Console.
+- **Multi-Tab Concurrent Pool (`maxConcurrency = 3` default, `1..8`)**: `tabPool: true` sessions execute up to `maxConcurrency` distinct workers in parallel across extension-managed background tabs (`maxPoolTabs = 6` default, `1..12` with LRU idle eviction), using a **two-stage staggered launch lock** (releasing the per-provider launch gate immediately on `gb-ask-submitted` while generations stream in parallel). Follow-up tasks sharing the same `workerId` serialize on their bound tab, human foreground/busy tabs are never hijacked, Google `/u/<N>/` multi-account URLs are inherited automatically, and legacy non-`tabPool` sessions fall back to `1x` serial concurrency.
+- **Randomized cooldown & launch stagger**: Defaults to `GB_MIN_INTERVAL_MS=15000`, `GB_JITTER_MS=15000` (staggering consecutive tab launches on the same provider while avoiding blocking parallel tasks for minutes); hot-editable in the Local Web Console.
 - **Daily cap**: Defaults to `GB_DAILY_LIMIT=100` asks/day. If `DAILY_LIMIT_EXCEEDED` is returned, stop and inform the user instead of retrying.
-- **Account hygiene**: Use secondary accounts for automated browser sessions; use official APIs for high-volume production workloads.
+- **Account hygiene**: Use the Dedicated Managed Worker Browser (`~/.gemini-bridge/browser-profile`, zero CDP flags) with secondary accounts for automated sessions; use official APIs for high-volume production workloads.

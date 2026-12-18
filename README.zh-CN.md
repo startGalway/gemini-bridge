@@ -16,33 +16,37 @@
 
 [English](README.md) | **简体中文**
 
-**Gemini Bridge（`v0.5.1`）** 是一个零外部 npm 依赖、**100% 自闭环**的本地桥接与编排层：它把你浏览器中真实登录的 **Gemini**、**ChatGPT**、**Claude**、**DeepSeek**、**Kimi** 与 **Grok** 网页会话封装为标准的 **Local Stdio MCP Server**、**OpenAI / Anthropic 兼容 `/v1` 本地网关**、**HTTP/CLI 接口**与**中英双语（`EN` / `中文`）本地 Web 管理控制台**，支持**可插拔网页→本地 MCP 双模式架构**（既可一键复用 **`@webcodex`** 等第三方外部连接器，也可使用**内置原生 Streamable HTTP Workspace MCP Server + OAuth 2.0 PKCE**）、**中继原生 Git Worktree 生命周期管理器**、**托管 Cloudflare 隧道**与**多模态本地文件上传**（图片、PDF、音视频、代码包等），全程**不提取任何 Cookie、不调用非公开网页私有 API**。
+**Gemini Bridge（`v0.5.1`）** 是一个零外部 npm 依赖、**100% 自闭环**的本地桥接与编排层：它把你浏览器中真实登录的 **Gemini**、**ChatGPT**、**Claude**、**DeepSeek**、**Kimi** 与 **Grok** 网页会话封装为标准的 **Local Stdio MCP Server**、**OpenAI / Anthropic 兼容 `/v1` 本地网关**、**HTTP/CLI 接口**与**中英双语（`EN` / `中文`）本地 Web 管理控制台**，内置**专属托管 Worker 浏览器（`~/.gemini-bridge/browser-profile`，7×24 守护保活，零 CDP 标记）**与**多标签页真并发连接池（默认 `maxConcurrency = 3`，绝不劫持人类前台标签页，自动继承 Google `/u/<N>/` 多账号路径）**，并支持**可插拔网页→本地 MCP 双模式架构**（既可一键复用 **`@webcodex`** 等第三方外部连接器，也可使用**内置原生 Streamable HTTP Workspace MCP Server + OAuth 2.0 PKCE**）、**中继原生 Git Worktree 生命周期管理器**、**托管 Cloudflare 隧道**与**多模态本地文件上传**（图片、PDF、音视频、代码包等），全程**不提取任何 Cookie、不调用非公开网页私有 API**。
 
 ### v0.5.1 核心新特性
 
-1. **免克隆 `npx gemini-bridge` 统一 CLI、宿主斜杠命令插件、开机常驻服务与专用浏览器启动器**：
-   - 新增零依赖统一 CLI（`npx gemini-bridge` / `scripts/cli.mjs`）：涵盖 `setup`、`plugin install|uninstall|status`（一键生成 Antigravity `~/.agents/skills/gb-*` 技能与 Claude Code `/gb*` 斜杠命令 + `haiku` 轻量转发 Subagent `~/.claude/agents/gb-worker.md`，避免巨量网页输出撑爆主上下文）、`daemon install|uninstall|status`（Linux `systemd --user` / macOS `launchd` / Windows 开机自启）、`launch-browser`（自动拉起挂载 `--load-extension` 的独立浏览器配置目录，**绝不传 `--remote-debugging-port`**，彻底避免 Google 登录拦截）与 `pack-extension`（纯 Node 内置 `zlib` 跨平台扩展打包器）。
+1. **专属托管 Worker 浏览器（`relay/browser.mjs`）与多标签页真并发连接池（`maxConcurrency = 3`）**：
+   - **专属隔离 Worker 浏览器守护（`~/.gemini-bridge/browser-profile`）**：跨平台自动检测 Edge、Chromium、Brave 或 Chrome（`auto` 模式下优先 `Edge -> Chromium -> Brave -> Chrome`），使用独立 `--user-data-dir` + `--load-extension` 与防后台降频参数（`--disable-background-timer-throttling`、`--disable-renderer-backgrounding`、`--disable-backgrounding-occluded-windows`）启动，支持 `--start-minimized` 静默最小化、**7×24 自动守护崩溃拉起（Keepalive Watchdog）**与**来任务按需自动拉起（Auto-Launch on Task）**——**严格不传 `--remote-debugging-port`、`--enable-automation` 与 `--headless`**，既与你的日常主力浏览器彻底隔离，又能干净通过 Google 与 Cloudflare 登录校验。
+   - **多标签页真并发连接池与人类标签页零劫持保护**：将 `tabPool: true` 扩展会话从单标签串行升级为**最多 `maxConcurrency` 个任务真并发（默认 `3`，可热配置 `1..8`）**，底层由 LRU 自动回收后台标签池（`maxPoolTabs` 默认 `6`，`1..12`）支撑。采用**两阶段错峰发射锁（Two-Stage Staggered Launch Lock）**（在提示词点击发送触发 `gb-ask-submitted` 后立即释放单平台发射门控，允许多个后台标签页同时流式生成；同一 `workerId` 的多轮追问仍在绑定标签页内严格串行），**绝不占用或跳走人类正在浏览/生成中的标签页**，并**自动识别并继承 Google `/u/<N>/` 多账号路径**（如 `https://gemini.google.com/u/1/app`，杜绝掉回 `/u/0/`）。
+   - **Web 控制台与 CLI 一体化管控**：可在 `http://127.0.0.1:8765/` 的 **`#workerBrowserPanel`** 卡片一键点击 **启动专属浏览器**、**打开可视登录窗口**（首次扫码/登录账号）、**停止浏览器**、**回收空闲后台标签**，或使用 `npx gemini-bridge browser <start|stop|status>`、`npx gemini-bridge launch-browser` 以及 `setup.mjs --max-concurrency 3 --keepalive-browser`。
+2. **免克隆 `npx gemini-bridge` 统一 CLI、宿主斜杠命令插件、开机常驻服务与专用浏览器启动器**：
+   - 新增零依赖统一 CLI（`npx gemini-bridge` / `scripts/cli.mjs`）：涵盖 `setup`、`browser start|stop|status`、`plugin install|uninstall|status`（一键生成 Antigravity `~/.agents/skills/gb-*` 技能与 Claude Code `/gb*` 斜杠命令 + `haiku` 轻量转发 Subagent `~/.claude/agents/gb-worker.md`，避免巨量网页输出撑爆主上下文）、`daemon install|uninstall|status`（Linux `systemd --user` / macOS `launchd` / Windows 开机自启）、`launch-browser` 与 `pack-extension`（纯 Node 内置 `zlib` 跨平台扩展打包器）。
    - **`mcp/server.mjs` 懒启动中继（Lazy Relay Autostart）**：当本地中继未运行时（`127.0.0.1` `ECONNREFUSED`），Stdio MCP Server 会自动在后台拉起 `relay/server.mjs` 并无感重试完成调用。
-2. **端口自动发现（`extension/relay-defaults.json`）与 6 大平台多浏览器会话池 + 自动故障转移**：
+3. **端口自动发现（`extension/relay-defaults.json`）与 6 大平台多浏览器会话池 + 自动故障转移**：
    - 原生支持 **6 大网页模型平台**：**Gemini**（`gemini.google.com`）、**ChatGPT**（`chatgpt.com`）、**Claude**（`claude.ai`）、**DeepSeek**（`chat.deepseek.com`）、**Kimi**（`kimi.com` / `kimi.moonshot.cn`）与 **Grok**（`grok.com`）。
    - 若默认 `8765` 端口被占用，`setup.mjs` 会自动挑选空闲端口并写入 `extension/relay-defaults.json`，浏览器扩展自动发现并重连，无需手动改弹窗。
    - 多会话连接池（`Map<sessionId, ExtSession>`）允许多个浏览器 Profile 同时在线（互不踢线），并支持 **`fallbackProviders` 跨平台 / 跨账号自动容灾切换**（遇到 `RATE_LIMITED`、`MODEL_CAP_REACHED`、`AUTH_REQUIRED`、`CAPTCHA_REQUIRED` 或 `NO_PROVIDER_TAB` 自动切换并记录 `failoverHistory`）。
-3. **事件驱动单次回调等待（`wait: true` 默认值 + 第 6 个工具 `gemini_worker_wait`）与实时流式进度**：
+4. **事件驱动单次回调等待（`wait: true` 默认值 + 第 6 个工具 `gemini_worker_wait`）与实时流式进度**：
    - `gemini_worker_submit` 与 `gemini_worker_followup` 默认开启 **`wait: true`**，基于中继零轮询事件回调（`GET /tasks/:id/wait`）单次调用直出最终结果；批量并发入队时可传 `wait: false` 并配合 `gemini_worker_wait` 唤醒——**彻底告别 `sleep` 与手动轮询循环**。
    - 浏览器端实时采集 `task.progress`（`phase` 阶段、`thoughtSummary` 思考摘要、`textLen`、`partialText` 增量文本），同步推送至 `GET /tasks/:id/stream`（SSE）、`agent/ask.mjs --stream`、Web 控制台以及 MCP `notifications/progress`。
-4. **纯净非编码 Prompt 契约、高保真 HTML→Markdown / Artifact 提取与模型 / 思考等级 / 模式切换**：
+5. **纯净非编码 Prompt 契约、高保真 HTML→Markdown / Artifact 提取与模型 / 思考等级 / 模式切换**：
    - 纯调研、问答与多模态任务不再注入 `[Worker Execution Contract]` 与本地路径；仅在绑定 `worktree` / `createWorktree` 或显式设置 `requireResultFile: true` 时启用编码契约。
    - 高保真 DOM 转 Markdown 引擎完整保留 ```` ```lang ```` 代码块围栏与前导缩进、标题、列表、表格及 `[标题](链接)` 引用，并结构化返回 `citations`（联网引用）、Canvas `artifacts`（代码/文档产物）与 `images`（生成图片）。
    - 支持按任务切换网页 **Model**（如 `Neon`、`Carbon`、`Hydrogen`、`pro`、`thinking`、`GPT-4o`）、**Thinking Level**（`low` / `medium` / `high` / `auto`）与 **Mode**（`deep_research` / `canvas` / `web_search`），内置 **Deep Research 研究计划卡自动确认**（自动点击 `"Start research"` / `"开始研究"`）、交互式澄清卡识别（`interactiveCard` / `NEEDS_INPUT`）以及 `/probe` `health` 健康度评分。
-5. **中继原生 Git Worktree 生命周期管理 & 内置 OpenAI / Anthropic `/v1` 本地 IDE 网关**：
+6. **中继原生 Git Worktree 生命周期管理 & 内置 OpenAI / Anthropic `/v1` 本地 IDE 网关**：
    - 提供 `GET /worktrees`、`GET /worktrees/:id/diff`、`POST /worktrees/:id/merge` 与 `DELETE /worktrees/:id`（及 Web 控制台可视化彩色 Diff / 一键 Merge / 清理面板）。
    - 内置本地 `/v1` 网关同时暴露 **OpenAI 兼容接口**（`GET /v1/models`、`POST /v1/chat/completions` JSON + SSE 流式）与 **Anthropic 兼容接口**（`POST /v1/messages` JSON + SSE 流式 `thinking` 块、`POST /v1/messages/count_tokens`），支持多轮对话自动复用同一浏览器标签页：
      - **多步自主改代码 / 跑测试**：使用 **Stdio Worker MCP + 内置 Workspace MCP（`createWorktree: true`）**；
      - **IDE `/model` 下拉框对话 / 深度推理 / 代码审查**：直接接入 **本地 `/v1` IDE 网关**（Cursor、Cline、Continue、Claude Code）。
-6. **可插拔 / 混合网页→本地 MCP 模式（强兼容 `@webcodex` 等外部 MCP + 内置 `8766`）与中英双语（`EN` / `中文`）Web 控制台**：
+7. **可插拔 / 混合网页→本地 MCP 模式（强兼容 `@webcodex` 等外部 MCP + 内置 `8766`）与中英双语（`EN` / `中文`）Web 控制台**：
    - **三模可插拔网页→本地 MCP 架构**：支持在 **内置 Workspace MCP**（`builtin`，端口 `8766`）、**复用外部第三方 MCP 强兼容模式**（`external`，一键复用 **`@webcodex`**、`@filesystem`、`@desktop-commander` 等已有连接器；支持 `GET /connectors/detect` 安全自动发现本地 MCP 名称与存活状态、`prefixScope: "coding" | "always"` 智能仅在代码/文件任务注入 `@webcodex` 前缀以保持普通问答纯净，以及针对限制项目外写入的外部 MCP 自动解析内联 ```` ```json ```` 结果摘要为 `task.resultJson`）与 **纯网页对话模式**（`none`）之间自由切换。
    - **内置 `EN` / `中文` 双语控制台即时切换**：顶部集成无刷新语言切换器（`#langSwitcher`），支持 `?lang=zh|en` 参数、`localStorage`（`gb_ui_lang`）持久化以及浏览器系统语言自动识别。
-7. **零信任本地环回防劫持与公网隧道 OAuth Owner Token 安全加固**：
+8. **零信任本地环回防劫持与公网隧道 OAuth Owner Token 安全加固**：
    - 本地中继（`127.0.0.1`）强制校验 HTTP `Origin`、`Sec-Fetch-Site`、变更请求 `Content-Type: application/json`（拒绝跨站表单与 `text/plain` CSRF，返回 `403 FORBIDDEN_ORIGIN` / `415 INVALID_CONTENT_TYPE`）以及 `/ws` WebSocket 升级 `Origin`，即使未设置 `GB_TOKEN` 也能彻底阻断恶意网页跨站调用。
    - 当通过公网隧道/反向代理访问 `/oauth/authorize` 授权页时，强制要求输入并常量时间比对 **Workspace Owner Token**（否则拒绝签发授权码并返回 `403 OWNER_TOKEN_REQUIRED`），且未鉴权的公网代理 `GET /health` 自动擦除宿主机路径。
 
@@ -57,7 +61,7 @@
 
 </details>
 
-> **风控与合规提示**：网页端自动化属于非官方用法，请仅用于**个人低频辅助**，并**避免使用主力账号**。中继与扩展均内置**单会话严格单并发串行锁**、**默认 15～30 秒随机冷却间隔**（`GB_MIN_INTERVAL_MS=15000` + `GB_JITTER_MS=15000`）以及**默认每日 100 次调用上限**（`GB_DAILY_LIMIT=100`）。
+> **风控与合规提示**：网页端自动化属于非官方用法，请仅用于**个人低频辅助**，并**避免使用主力账号**。中继与扩展内置**受控多标签页并发（默认 `maxConcurrency = 3`，`1..8`，同 `workerId` 自动串行，旧版会话兼容 `1x` 串行）**、**两阶段错峰发射锁 + 随机冷却间隔**（`GB_MIN_INTERVAL_MS=15000` + `GB_JITTER_MS=15000`）以及**默认每日 100 次调用上限**（`GB_DAILY_LIMIT=100`）。
 
 ---
 
@@ -73,20 +77,23 @@
         └── /v1/models, /v1/chat/completions (SSE), /v1/messages (SSE + thinking 思考块)
   │
   ▼  HTTP 127.0.0.1:8765（零信任 Origin / Sec-Fetch-Site / JSON Content-Type 防护）
-本地中继 + Web 控制台 + Worktree 管理器 + /v1 网关 (relay/server.mjs + worktree.mjs + gateway.mjs)
+本地中继 + 专属浏览器守护 + Worktree 管理器 + /v1 网关 (relay/server.mjs + browser.mjs + worktree.mjs + gateway.mjs)
   ├── 本地 Web 管理控制台 http://127.0.0.1:8765/ (relay/ui.html，零外部依赖，内置 EN / 中文 双语切换)
+  │     ├── 专属托管 Worker 浏览器与多标签并发池面板 (#workerBrowserPanel：7×24 保活、可视登录窗口、并发槽位与空闲标签回收)
   │     ├── 多浏览器会话池、6 大平台、模型/思考等级/模式选择与实时流式进度面板
   │     ├── 网页→本地 MCP 连接模式面板（内置 8766 · 复用外部 @webcodex 强兼容模式 · 纯网页对话）
   │     ├── Git Worktrees 面板（彩色 Diff 预览、一键 Merge 合入与分支清理）
   │     ├── 多项目工作区清单、一键 Read-Only 只读开关与实时 MCP 审计 Diff 面板
   │     └── 托管 Cloudflare 隧道 & 本地 /v1 IDE 网关一键接入卡片
-  ├── 多会话连接池 (Map<sessionId, ExtSession>) + 跨平台自动故障转移 (fallbackProviders)
+  ├── 专属 Worker 浏览器守护 (~/.gemini-bridge/browser-profile，Edge/Chromium/Brave/Chrome，零 CDP 自动化标记)
+  ├── 多槽位并发调度器 (maxConcurrency=3，错峰发射锁) + 跨平台自动故障转移 (fallbackProviders)
   ├── 事件驱动零轮询等待 (/tasks/:id/wait) & 实时 SSE 进度流 (/tasks/:id/stream)
   └── 自适应 Prompt 契约（问答/调研发送纯净 Prompt；绑定 Worktree 时注入编码执行契约）
   │
   ▼  WebSocket ws://127.0.0.1:8765/ws（通过 extension/relay-defaults.json 自动发现端口）
 浏览器扩展 (extension/background.js + extension/content.js, Manifest V3)
   ├── 6 大网页平台适配器：Gemini · ChatGPT · Claude · DeepSeek · Kimi · Grok
+  ├── 多标签 Worker 连接池（maxPoolTabs=6 LRU 回收、绝不劫持人类前台页、自动继承 Google /u/<N>/ 多账号路径、gb-ask-submitted 两阶段锁）
   ├── 模型 / 思考等级 / 功能模式（deep_research · canvas · web_search）自动切换
   ├── 高保真 HTML→Markdown 提取（保留 ```lang 代码围栏与缩进、表格、citations、Canvas artifacts、images）
   ├── 实时 task.progress 遥测（phase / thoughtSummary / partialText）+ /probe health 诊断
@@ -111,11 +118,12 @@ gemini-bridge/
 ├── extension/                # Chrome / Edge / Brave / Chromium Manifest V3 扩展 (v0.5.1)
 │   ├── manifest.json         # 支持 6 大平台：Gemini / ChatGPT / Claude / DeepSeek / Kimi / Grok
 │   ├── relay-defaults.json   # setup.mjs 自动写入的中继端口发现配置
-│   ├── background.js         # 持久化 sessionId、平台标签页追踪、进度转发与单会话串行配额锁
-│   ├── content.js            # 多平台适配器、高保真 Markdown/Artifact 提取、模式/模型切换与 autoAllow
-│   └── popup.html / popup.js # 状态面板（连接会话、今日配额与冷却区间）
+│   ├── background.js         # 多标签并发 Worker 池（LRU 回收、/u/<N>/ 多账号继承、人类标签隔离与两阶段发射锁）
+│   ├── content.js            # 多平台适配器、isGenerating 瞬时探测、gb-ask-submitted 信号、高保真 Markdown 与 autoAllow
+│   └── popup.html / popup.js # 状态面板（活跃/托管后台标签计数、一键清理空闲后台标签页、今日配额与冷却区间）
 ├── relay/
-│   ├── server.mjs            # 本地中继（HTTP API + 多会话 WS 池 + CSRF 防护 + SSE 流 + 隧道/MCP/审计）
+│   ├── server.mjs            # 本地中继（HTTP API + 多槽位并发 WS 池 + 专属浏览器 API + CSRF 防护 + SSE + 审计）
+│   ├── browser.mjs           # 零依赖专属 Worker 浏览器生命周期与 7×24 守护保活管理 (~/.gemini-bridge/browser-profile)
 │   ├── task-store.mjs        # 持久化 Worker/Task/配置状态、容量上限清理与自适应 Prompt 契约
 │   ├── worktree.mjs          # 中继原生 Git Worktree 生命周期管理（创建、列表、Diff、Merge、删除）
 │   ├── gateway.mjs           # OpenAI (/v1/chat/completions, /v1/models) & Anthropic (/v1/messages) 网关
@@ -130,8 +138,8 @@ gemini-bridge/
 ├── agent/
 │   └── ask.mjs               # CLI 客户端（--wait, --stream, --mode, --model, --thinking-level, --fallback, --worktrees）
 ├── scripts/
-│   ├── cli.mjs               # 统一 `gemini-bridge` CLI（setup, plugin, daemon, launch-browser, pack-extension）
-│   ├── setup.mjs             # 自动端口发现部署脚本（中继 + relay-defaults.json + MCP + SKILL.md + --daemon）
+│   ├── cli.mjs               # 统一 `gemini-bridge` CLI（setup, browser, plugin, daemon, launch-browser, pack-extension）
+│   ├── setup.mjs             # 自动端口发现部署脚本（中继 + --max-concurrency + --keepalive-browser + MCP + SKILL.md）
 │   ├── plugin-install.mjs    # 一键生成 Antigravity & Claude Code 斜杠命令与 haiku 轻量 Subagent
 │   └── daemon.mjs            # 跨平台开机常驻服务安装器（systemd / launchd / Windows 启动项）
 ├── tests/
@@ -160,17 +168,20 @@ gemini-bridge/
 直接通过 `npx` 运行（或在克隆仓库内运行 `node scripts/cli.mjs`）：
 
 ```bash
-# 1. 自动寻找空闲端口、后台启动中继、写入 relay-defaults.json，并注册 MCP 与 SKILL.md
-npx gemini-bridge setup --workspace /path/to/your/repo --prefix @workspace
+# 1. 自动寻找空闲端口、后台启动中继（3 并发标签槽位 + 7×24 专属托管浏览器保活），并注册 MCP 与 SKILL.md
+npx gemini-bridge setup --workspace /path/to/your/repo --prefix @workspace --max-concurrency 3 --keepalive-browser
 
-# 2. （可选）为 Antigravity 与 Claude Code 一键安装 `/gb*` 斜杠命令及轻量转发 Subagent
+# 2. 查看或管控专属隔离 Worker 浏览器（~/.gemini-bridge/browser-profile，零 CDP 标记！）
+npx gemini-bridge browser status
+npx gemini-bridge browser start --browser auto --minimized
+# 首次登录账号？弹出可视登录窗口（或在 http://127.0.0.1:8765/ 点击“打开可视登录窗口”）：
+npx gemini-bridge launch-browser --provider gemini
+
+# 3. （可选）为 Antigravity 与 Claude Code 一键安装 `/gb*` 斜杠命令及轻量转发 Subagent
 npx gemini-bridge plugin install
 
-# 3. （可选）注册为操作系统后台常驻服务（systemd --user / launchd / Windows 启动项）
+# 4. （可选）注册为操作系统后台常驻服务（systemd --user / launchd / Windows 启动项）
 npx gemini-bridge daemon install
-
-# 4. 启动预挂载 MV3 扩展的独立浏览器 Profile（不带 --remote-debugging-port，Google 账号安全登录！）
-npx gemini-bridge launch-browser --provider gemini
 ```
 
 你也可以直接对本地 Agent 说一句话：
@@ -328,6 +339,11 @@ node agent/ask.mjs --submit --wait --provider claude --file ./ui.png --file ./sp
 # 查看中继托管的 Git Worktrees（也可在 Web 控制台查看彩色 Diff / 一键 Merge / 删除）
 node agent/ask.mjs --worktrees
 
+# 管控专属托管 Worker 浏览器或停止保活
+npx gemini-bridge browser status
+npx gemini-bridge browser start --browser edge --minimized --keepalive
+npx gemini-bridge browser stop
+
 # 将 MV3 扩展打包为干净的跨平台 ZIP 发行包
 npx gemini-bridge pack-extension --out ./dist/gemini-bridge-extension.zip
 ```
@@ -340,8 +356,14 @@ npx gemini-bridge pack-extension --out ./dist/gemini-bridge-extension.zip
 | :--- | :--- | :--- |
 | `GB_PORT` | `8765` | 本地中继、Web 控制台与 `/v1` 网关监听端口（仅绑定 `127.0.0.1`） |
 | `GB_TOKEN` | *(空)* | 可选访问令牌；启用后对中继 HTTP、`/v1` 网关（`Bearer` / `x-api-key`）及 WebSocket 生效 |
-| `GB_MIN_INTERVAL_MS` | `15000` | 单会话两次提问最小冷却间隔（毫秒，支持 Web 控制台热修改） |
-| `GB_JITTER_MS` | `15000` | 附加随机抖动上限（毫秒，默认总冷却 15～30 秒，支持 Web 控制台热修改） |
+| `GB_MIN_INTERVAL_MS` | `15000` | 冷却 / 同平台错峰发射基准间隔（毫秒，支持 Web 控制台热修改） |
+| `GB_JITTER_MS` | `15000` | 附加随机抖动上限（毫秒，支持 Web 控制台热修改） |
+| `GB_MAX_CONCURRENCY` | `3` | 单个 `tabPool` 浏览器会话允许的最大并行任务槽位数（`1..8`，支持 Web 控制台热修改） |
+| `GB_MAX_POOL_TABS` | `6` | 扩展后台自动创建的 Worker 标签池容量上限（`1..12`，超出按 LRU 自动回收空闲标签） |
+| `GB_BROWSER_BIN` | *(自动探测)* | 可选指定专属 Worker 浏览器可执行文件路径（默认按 `Edge -> Chromium -> Brave -> Chrome` 自动优选） |
+| `GB_BROWSER_PROFILE_DIR` | `~/.gemini-bridge/browser-profile` | 专属 Worker 浏览器独立 `--user-data-dir` 路径（POSIX `0700` 权限，零 CDP 标记） |
+| `GB_WORKER_BROWSER_KEEPALIVE` | *(未启用)* | 设为 `1` 时中继启动即自动拉起专属 Worker 浏览器，并在崩溃/关闭时 7×24 自动守护重启 |
+| `GB_WORKER_BROWSER_AUTOLAUNCH` | *(未启用)* | 设为 `1` 时若来任务时无在线扩展会话，自动按需拉起专属浏览器并等待重连 |
 | `GB_DAILY_LIMIT` | `100` | 每日调用上限（设为 `0` 关闭限制，支持 Web 控制台热修改） |
 | `GB_MAX_TASKS` | `500` | 历史任务保留上限（自动清理最旧的已结束任务及 `.gemini-bridge/results/<id>.json`） |
 | `GB_PROMPT_PREFIX` | *(空)* | 异步任务自动添加的首行连接器前缀（如 `@workspace`，支持 Web 控制台热修改） |

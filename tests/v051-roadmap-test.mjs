@@ -273,6 +273,8 @@ const relay = spawn(process.execPath, [path.join(ROOT, 'relay', 'server.mjs')], 
 let wsA = null;
 let wsB = null;
 let mcpProc = null;
+let poolWs = null;
+let poolRelay = null;
 
 try {
   await waitFor(async () => (await fetch(RELAY_BASE + '/status')).ok, 8000, 'relay start');
@@ -1592,6 +1594,673 @@ try {
     { hasPkg: Boolean(pkgJson), hasCi: Boolean(ciText) },
   );
 
+  // =========================================================================
+  // 6. Dedicated Managed Worker Browser + Multi-Tab Concurrent Pool
+  // =========================================================================
+  console.log('\n--- 6. Dedicated Managed Worker Browser + Multi-Tab Concurrent Pool ---');
+
+  // 6a. Dedicated Managed Worker Browser API & Safe Flags
+  const wbStatusRes = await fetch(RELAY_BASE + '/worker-browser/status');
+  const wbStatusJson = await wbStatusRes.json();
+  const wbData = (wbStatusJson && wbStatusJson.data) || {};
+  check(
+    wbStatusRes.status === 200 &&
+    wbStatusJson.ok === true &&
+    Array.isArray(wbData.availableBrowsers) &&
+    typeof wbData.profileDir === 'string' &&
+    wbData.profileDir.length > 0 &&
+    typeof wbData.keepAlive === 'boolean' &&
+    typeof wbData.autoLaunch === 'boolean',
+    'GET /worker-browser/status exposes availableBrowsers, profileDir, keepAlive, and autoLaunch',
+    wbStatusJson,
+  );
+
+  const wbStartDryRes = await fetch(RELAY_BASE + '/worker-browser/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dryRun: true, browser: 'auto', minimized: true }),
+  });
+  const wbStartDryJson = await wbStartDryRes.json();
+  const wbDryData = (wbStartDryJson && wbStartDryJson.data) || wbStartDryJson || {};
+  const wbDryArgs = Array.isArray(wbDryData.args) ? wbDryData.args : [];
+  const wbDryJoined = wbDryArgs.join(' ');
+  check(
+    wbStartDryRes.status === 200 &&
+    wbStartDryJson.ok === true &&
+    wbDryData.dryRun === true &&
+    wbDryArgs.some((a) => String(a).startsWith('--user-data-dir=')) &&
+    wbDryArgs.some((a) => String(a).startsWith('--load-extension=')) &&
+    wbDryArgs.includes('--disable-background-timer-throttling') &&
+    wbDryArgs.includes('--disable-renderer-backgrounding') &&
+    wbDryArgs.includes('--disable-backgrounding-occluded-windows') &&
+    wbDryArgs.includes('--start-minimized') &&
+    !wbDryJoined.includes('--remote-debugging-port') &&
+    !wbDryJoined.includes('--enable-automation') &&
+    !wbDryJoined.includes('--headless'),
+    'POST /worker-browser/start (dryRun: true, minimized: true) includes anti-throttling + --start-minimized and STRICTLY omits --remote-debugging-port, --enable-automation, and --headless',
+    wbStartDryJson,
+  );
+
+  const poolCfgRes = await fetch(RELAY_BASE + '/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      maxConcurrency: 3,
+      maxPoolTabs: 6,
+      workerBrowserPreferred: 'edge',
+      workerBrowserMinimized: true,
+    }),
+  });
+  const poolCfgJson = await poolCfgRes.json();
+  check(
+    poolCfgRes.status === 200 &&
+    poolCfgJson.ok === true &&
+    poolCfgJson.data.maxConcurrency === 3 &&
+    poolCfgJson.data.maxPoolTabs === 6 &&
+    poolCfgJson.data.workerBrowserPreferred === 'edge' &&
+    poolCfgJson.data.workerBrowserMinimized === true,
+    'POST /config updates maxConcurrency=3, maxPoolTabs=6, workerBrowserPreferred="edge", workerBrowserMinimized=true',
+    poolCfgJson,
+  );
+
+  const launchMinDry = await runCmd(
+    process.execPath,
+    [CLI_SCRIPT, 'launch-browser', '--dry-run', '--minimized', '--json'],
+    { env: { GB_TARGET_HOME: TMP_HOME_DIR } },
+  );
+  let launchMinJson = null;
+  try { launchMinJson = JSON.parse(launchMinDry.stdout); } catch (_) { /* ignore */ }
+  const launchMinArgs = (launchMinJson && Array.isArray(launchMinJson.args)) ? launchMinJson.args : [];
+  const launchMinJoined = launchMinArgs.join(' ');
+  check(
+    launchMinDry.exitCode === 0 &&
+    launchMinJson &&
+    launchMinJson.dryRun === true &&
+    launchMinJson.minimized === true &&
+    launchMinArgs.some((a) => String(a).startsWith('--user-data-dir=')) &&
+    launchMinArgs.some((a) => String(a).startsWith('--load-extension=')) &&
+    launchMinArgs.includes('--disable-background-timer-throttling') &&
+    launchMinArgs.includes('--disable-renderer-backgrounding') &&
+    launchMinArgs.includes('--disable-backgrounding-occluded-windows') &&
+    launchMinArgs.includes('--start-minimized') &&
+    !launchMinJoined.includes('--remote-debugging-port') &&
+    !launchMinJoined.includes('--enable-automation') &&
+    !launchMinJoined.includes('--headless'),
+    'cli.mjs launch-browser --dry-run --minimized --json outputs anti-throttling + --start-minimized with zero CDP/automation/headless flags',
+    { exitCode: launchMinDry.exitCode, launchMinJson, stderr: launchMinDry.stderr },
+  );
+
+  // 6b. Multi-Tab Concurrent Task Execution on relay/server.mjs (Real Parallel Proof!)
+  const POOL_RELAY_PORT = 18782;
+  const POOL_RELAY_BASE = 'http://127.0.0.1:' + POOL_RELAY_PORT;
+  const POOL_STATE_DIR = path.join(TMP_ROOT, 'pool-state');
+  fs.mkdirSync(POOL_STATE_DIR, { recursive: true });
+
+  poolRelay = spawn(process.execPath, [path.join(ROOT, 'relay', 'server.mjs')], {
+    env: {
+      ...process.env,
+      GB_PORT: String(POOL_RELAY_PORT),
+      GB_STATE_DIR: POOL_STATE_DIR,
+      GB_TARGET_HOME: TMP_HOME_DIR,
+      GB_MIN_INTERVAL_MS: '0',
+      GB_JITTER_MS: '0',
+      GB_MAX_CONCURRENCY: '3',
+      GB_MAX_POOL_TABS: '6',
+      GB_DAILY_LIMIT: '200',
+      GB_TIMEOUT_MS: '20000',
+    },
+    stdio: ['ignore', 'inherit', 'inherit'],
+  });
+
+  await waitFor(async () => (await fetch(POOL_RELAY_BASE + '/status')).ok, 8000, 'pool relay start');
+
+  let inFlightNow = 0;
+  let peakConcurrentAsks = 0;
+  const inFlightByWorker = new Map();
+  let maxSameWorkerConcurrent = 0;
+  const sameWorkerPayloads = [];
+  let closeOursCalls = 0;
+  let poolChatSeq = 0;
+
+  poolWs = new WebSocket('ws://127.0.0.1:' + POOL_RELAY_PORT + '/ws?role=extension');
+  await new Promise((resolve, reject) => {
+    poolWs.onopen = resolve;
+    poolWs.onerror = () => reject(new Error('poolWs open error'));
+  });
+  poolWs.send(JSON.stringify({
+    type: 'hello',
+    role: 'extension',
+    version: '0.5.1-pool',
+    sessionId: 'pool-ext-1',
+    tabPool: true,
+    maxPoolTabs: 6,
+    availableProviders: ['gemini'],
+  }));
+
+  await waitFor(async () => {
+    const s = await (await fetch(POOL_RELAY_BASE + '/status')).json();
+    const sess = (s && s.data && s.data.extensionSessions || []).find((x) => x.sessionId === 'pool-ext-1');
+    return Boolean(sess && sess.tabPool === true);
+  }, 4000, 'pool-ext-1 tabPool hello');
+
+  poolWs.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type !== 'cmd') return;
+    if (msg.cmd === 'closeOurs') {
+      closeOursCalls += 1;
+      poolWs.send(JSON.stringify({
+        type: 'result',
+        id: msg.id,
+        ok: true,
+        data: { closed: 2, skippedBusy: 0, busyTabCount: 0, managedTabCount: 1 },
+      }));
+      return;
+    }
+    if (msg.cmd !== 'ask') return;
+
+    const p = msg.payload || {};
+    const wid = String(p.workerId || '');
+    inFlightNow += 1;
+    if (inFlightNow > peakConcurrentAsks) peakConcurrentAsks = inFlightNow;
+
+    if (wid) {
+      const curW = (inFlightByWorker.get(wid) || 0) + 1;
+      inFlightByWorker.set(wid, curW);
+      if (wid === 'w-same') {
+        sameWorkerPayloads.push({ newChat: p.newChat, chatUrl: p.chatUrl, isolateTab: p.isolateTab });
+        if (curW > maxSameWorkerConcurrent) maxSameWorkerConcurrent = curW;
+      }
+    }
+
+    const delayMs = wid === 'w-same' ? 160 : 350;
+    setTimeout(() => {
+      inFlightNow -= 1;
+      if (wid) {
+        inFlightByWorker.set(wid, Math.max(0, (inFlightByWorker.get(wid) || 1) - 1));
+      }
+      const chatUrl = p.chatUrl || ('https://gemini.google.com/app/pool-' + (wid || (++poolChatSeq)));
+      poolWs.send(JSON.stringify({
+        type: 'result',
+        id: msg.id,
+        ok: true,
+        data: {
+          text: 'Parallel reply for ' + (wid || 'anon') + '\n' + (p.doneMarker || '<<TASK_DONE>>'),
+          url: chatUrl,
+          provider: 'gemini',
+          activeModel: 'Gemini 3.1 Pro',
+          doneMarkerSeen: true,
+        },
+      }));
+    }, delayMs);
+  };
+
+  // Submit 3 slow (350ms) async tasks simultaneously across distinct workerIds w-par-1, w-par-2, w-par-3
+  const parStartMs = Date.now();
+  const parSubs = await Promise.all(
+    ['w-par-1', 'w-par-2', 'w-par-3'].map(async (wid) => {
+      const r = await fetch(POOL_RELAY_BASE + '/tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: 'Parallel pool task for ' + wid,
+          provider: 'gemini',
+          workerId: wid,
+        }),
+      });
+      return r.json();
+    })
+  );
+  const parWaits = await Promise.all(
+    parSubs.map(async (sub) => {
+      const r = await fetch(
+        POOL_RELAY_BASE + '/tasks/' + encodeURIComponent(sub.data.taskId) + '/wait?timeoutMs=10000'
+      );
+      return r.json();
+    })
+  );
+  const parElapsedMs = Date.now() - parStartMs;
+
+  check(
+    parWaits.length === 3 &&
+    parWaits.every((w) => w && w.ok === true && w.data && w.data.status === 'done') &&
+    peakConcurrentAsks === 3 &&
+    parElapsedMs < 800,
+    '3 distinct-worker tasks run IN PARALLEL on tabPool session (peakConcurrentAsks=3, wallTime=' + parElapsedMs + 'ms < 800ms, all 3 done)',
+    {
+      peakConcurrentAsks,
+      parElapsedMs,
+      statuses: parWaits.map((w) => w && w.data && w.data.status),
+    },
+  );
+
+  // Submit 2 tasks on the SAME workerId ('w-same') simultaneously -> must serialize (maxSameWorkerConcurrent === 1)
+  const sameSubs = await Promise.all(
+    ['Same-worker turn 1', 'Same-worker turn 2'].map(async (promptText) => {
+      const r = await fetch(POOL_RELAY_BASE + '/tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: promptText,
+          provider: 'gemini',
+          workerId: 'w-same',
+        }),
+      });
+      return r.json();
+    })
+  );
+  const sameWaits = await Promise.all(
+    sameSubs.map(async (sub) => {
+      const r = await fetch(
+        POOL_RELAY_BASE + '/tasks/' + encodeURIComponent(sub.data.taskId) + '/wait?timeoutMs=10000'
+      );
+      return r.json();
+    })
+  );
+  check(
+    sameWaits.length === 2 &&
+    sameWaits.every((w) => w && w.ok === true && w.data && w.data.status === 'done') &&
+    maxSameWorkerConcurrent === 1 &&
+    sameWorkerPayloads.length === 2 &&
+    sameWorkerPayloads[1].newChat === false &&
+    sameWorkerPayloads[1].chatUrl === 'https://gemini.google.com/app/pool-w-same',
+    '2 simultaneous tasks on the SAME workerId ("w-same") strictly serialize (maxSameWorkerConcurrent=1) and reuse persisted chatUrl',
+    { maxSameWorkerConcurrent, sameWorkerPayloads },
+  );
+
+  const closeIdleRes = await fetch(POOL_RELAY_BASE + '/extension/close-idle-tabs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const closeIdleJson = await closeIdleRes.json();
+  check(
+    closeIdleRes.status === 200 &&
+    closeIdleJson.ok === true &&
+    closeOursCalls === 1 &&
+    closeIdleJson.data &&
+    closeIdleJson.data.closedCount === 2,
+    'POST /extension/close-idle-tabs dispatches closeOurs to connected extension sessions and aggregates closedCount',
+    closeIdleJson,
+  );
+
+  try { poolWs.close(); poolWs = null; } catch (_) { /* ignore */ }
+  try { poolRelay.kill(); poolRelay = null; } catch (_) { /* ignore */ }
+
+  // 6c. Extension Multi-Tab Pool, Human-Tab Isolation & /u/<N>/ Account Inheritance (VM Harness + Source Checks)
+  const bgSource = fs.readFileSync(path.join(ROOT, 'extension', 'background.js'), 'utf8');
+  const rawContentJs = fs.readFileSync(path.join(ROOT, 'extension', 'content.js'), 'utf8');
+
+  check(
+    rawContentJs.includes("cmd === 'ping'") &&
+    rawContentJs.includes('isGenerating: findStopButtons().length > 0') &&
+    rawContentJs.includes("type: 'gb-ask-submitted'"),
+    'extension/content.js ping handler reports live isGenerating (findStopButtons().length > 0) and askInner emits gb-ask-submitted',
+  );
+
+  // Build isolated VM harness for extension/background.js with stubbed chrome.* APIs & mock WebSocket
+  const vmTabs = [
+    {
+      id: 101,
+      url: 'https://gemini.google.com/u/1/app/8f409c02ed0d62cf',
+      active: true,
+      status: 'complete',
+      lastAccessed: Date.now(),
+    },
+  ];
+  let nextVmTabId = 201;
+  const vmCreatedCalls = [];
+  const vmUpdatedCalls = [];
+  const vmRemovedTabIds = [];
+  const vmAskByTab = new Map();
+  let vmRuntimeOnMessage = null;
+  let vmMockSocket = null;
+  let vmInFlightAsks = 0;
+  let vmPeakConcurrentTabAsks = 0;
+  const vmWsSent = [];
+  const vmStorage = {
+    sessionId: 'gb-ext-1122334455667788',
+    relayUrl: 'ws://127.0.0.1:18799/ws',
+    relayUrlManual: true,
+  };
+
+  class MockVmWebSocket {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    static CLOSED = 3;
+    constructor(url) {
+      this.url = url;
+      this.readyState = MockVmWebSocket.CONNECTING;
+      vmMockSocket = this;
+      setTimeout(() => {
+        this.readyState = MockVmWebSocket.OPEN;
+        if (typeof this.onopen === 'function') this.onopen();
+        if (typeof this.onmessage === 'function') {
+          this.onmessage({
+            data: JSON.stringify({
+              type: 'welcome',
+              pacing: { minIntervalMs: 0, jitterMs: 0, dailyLimit: 500, maxPoolTabs: 6 },
+            }),
+          });
+        }
+      }, 5);
+    }
+    send(raw) {
+      try { vmWsSent.push(JSON.parse(raw)); } catch (_) { /* ignore */ }
+    }
+    close() {
+      this.readyState = MockVmWebSocket.CLOSED;
+    }
+  }
+
+  const vmChrome = {
+    storage: {
+      local: {
+        get: async (keys) => {
+          if (Array.isArray(keys)) {
+            const out = {};
+            for (const k of keys) if (k in vmStorage) out[k] = vmStorage[k];
+            return out;
+          }
+          return { ...vmStorage };
+        },
+        set: async (obj) => { Object.assign(vmStorage, obj || {}); },
+      },
+    },
+    action: {
+      setBadgeText: () => {},
+      setBadgeBackgroundColor: () => {},
+    },
+    alarms: {
+      create: () => {},
+      onAlarm: { addListener: () => {} },
+    },
+    scripting: {
+      executeScript: async () => [],
+    },
+    runtime: {
+      id: 'mock-ext-id',
+      getManifest: () => ({ version: '0.5.1' }),
+      getURL: (p) => 'chrome-extension://mock-ext-id/' + p,
+      getPlatformInfo: async () => ({ os: 'linux' }),
+      onMessage: {
+        addListener: (fn) => { vmRuntimeOnMessage = fn; },
+      },
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+    },
+    tabs: {
+      query: async () => vmTabs.map((t) => ({ ...t })),
+      get: async (tabId) => {
+        const found = vmTabs.find((t) => t.id === tabId);
+        if (!found) throw new Error('No tab with id: ' + tabId);
+        return { ...found };
+      },
+      create: async (createProps) => {
+        const newTab = {
+          id: nextVmTabId++,
+          url: createProps.url,
+          active: Boolean(createProps.active),
+          status: 'complete',
+          lastAccessed: Date.now(),
+        };
+        vmTabs.push(newTab);
+        vmCreatedCalls.push({ ...createProps, id: newTab.id });
+        return { ...newTab };
+      },
+      update: async (tabId, updateProps) => {
+        vmUpdatedCalls.push({ tabId, ...updateProps });
+        const found = vmTabs.find((t) => t.id === tabId);
+        if (!found) throw new Error('No tab with id: ' + tabId);
+        if (updateProps && updateProps.url) found.url = updateProps.url;
+        if (updateProps && typeof updateProps.active === 'boolean') found.active = updateProps.active;
+        return { ...found };
+      },
+      remove: async (tabId) => {
+        vmRemovedTabIds.push(tabId);
+        const idx = vmTabs.findIndex((t) => t.id === tabId);
+        if (idx >= 0) vmTabs.splice(idx, 1);
+      },
+      sendMessage: async (tabId, msg) => {
+        if (!msg || msg.type !== 'gb-cmd') return { ok: true };
+        if (msg.cmd === 'ping') {
+          const t = vmTabs.find((x) => x.id === tabId);
+          // Human foreground tab 101 is actively generating a reply!
+          const isHumanBusy = tabId === 101;
+          return {
+            ok: true,
+            pong: true,
+            url: (t && t.url) || 'https://gemini.google.com/u/1/app',
+            provider: 'gemini',
+            isGenerating: isHumanBusy,
+            hasEditor: true,
+          };
+        }
+        if (msg.cmd === 'ask') {
+          vmAskByTab.set(tabId, (vmAskByTab.get(tabId) || 0) + 1);
+          vmInFlightAsks += 1;
+          if (vmInFlightAsks > vmPeakConcurrentTabAsks) vmPeakConcurrentTabAsks = vmInFlightAsks;
+          // Emit Stage-1 gb-ask-submitted right after Send click (15ms), while Stage-2 generation runs 180ms
+          setTimeout(() => {
+            if (typeof vmRuntimeOnMessage === 'function') {
+              vmRuntimeOnMessage(
+                {
+                  type: 'gb-ask-submitted',
+                  cmdId: msg.id,
+                  provider: 'gemini',
+                  url: 'https://gemini.google.com/u/1/app',
+                },
+                { tab: { id: tabId } },
+                () => {},
+              );
+            }
+          }, 15);
+          await sleep(180);
+          vmInFlightAsks -= 1;
+          return {
+            ok: true,
+            data: {
+              text: 'VM pool reply from tab ' + tabId,
+              url: 'https://gemini.google.com/u/1/app/conv-' + tabId,
+              provider: 'gemini',
+              doneMarkerSeen: true,
+            },
+          };
+        }
+        return { ok: true, data: {} };
+      },
+      onCreated: { addListener: () => {} },
+      onRemoved: { addListener: () => {} },
+      onReplaced: { addListener: () => {} },
+      onUpdated: { addListener: () => {} },
+    },
+  };
+
+  const vmTimers = new Set();
+  const vmCtx = {
+    console: { log: () => {}, warn: () => {}, error: () => {} },
+    chrome: vmChrome,
+    WebSocket: MockVmWebSocket,
+    crypto,
+    URL,
+    AbortSignal,
+    navigator: { userAgent: 'VM-Test-Agent' },
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({ relayUrl: 'ws://127.0.0.1:18799/ws' }),
+    }),
+    setTimeout: (fn, ms, ...args) => {
+      const h = setTimeout(() => {
+        vmTimers.delete(h);
+        fn(...args);
+      }, ms);
+      vmTimers.add(h);
+      return h;
+    },
+    clearTimeout: (h) => {
+      vmTimers.delete(h);
+      clearTimeout(h);
+    },
+    setInterval: (fn, ms, ...args) => {
+      const h = setInterval(fn, ms, ...args);
+      vmTimers.add(h);
+      return h;
+    },
+    clearInterval: (h) => {
+      vmTimers.delete(h);
+      clearInterval(h);
+    },
+  };
+  vmCtx.globalThis = vmCtx;
+  vm.createContext(vmCtx);
+  vm.runInContext(bgSource, vmCtx, { filename: 'extension/background.js' });
+
+  await waitFor(
+    () => Boolean(vmMockSocket && vmMockSocket.readyState === MockVmWebSocket.OPEN && vmWsSent.some((m) => m.type === 'hello')),
+    3000,
+    'background.js VM mock socket hello',
+  );
+
+  const gbPool = vmCtx.__gbTabPool;
+  const resolvedU1Url = gbPool.resolveNewTabUrl('gemini', [
+    { url: 'https://gemini.google.com/u/1/app/8f409c02ed0d62cf', active: true },
+  ]);
+  check(
+    resolvedU1Url === 'https://gemini.google.com/u/1/app',
+    "background.js resolveNewTabUrl('gemini', [{ url: 'https://gemini.google.com/u/1/app/8f409c02ed0d62cf', active: true }]) preserves '/u/1/' -> 'https://gemini.google.com/u/1/app'",
+    { resolvedU1Url },
+  );
+
+  // Dispatch TWO concurrent newChat:true worker asks while human tab 101 is active + isGenerating:true!
+  vmMockSocket.onmessage({
+    data: JSON.stringify({
+      type: 'cmd',
+      id: 'cmd-vm-1',
+      cmd: 'ask',
+      payload: {
+        prompt: 'Worker 1 isolated task',
+        provider: 'gemini',
+        workerId: 'w-vm-1',
+        newChat: true,
+        isolateTab: true,
+        maxPoolTabs: 2,
+      },
+    }),
+  });
+  vmMockSocket.onmessage({
+    data: JSON.stringify({
+      type: 'cmd',
+      id: 'cmd-vm-2',
+      cmd: 'ask',
+      payload: {
+        prompt: 'Worker 2 concurrent isolated task',
+        provider: 'gemini',
+        workerId: 'w-vm-2',
+        newChat: true,
+        isolateTab: true,
+        maxPoolTabs: 2,
+      },
+    }),
+  });
+
+  await waitFor(
+    () =>
+      vmWsSent.some((m) => m.type === 'result' && m.id === 'cmd-vm-1') &&
+      vmWsSent.some((m) => m.type === 'result' && m.id === 'cmd-vm-2'),
+    5000,
+    'both VM concurrent asks complete',
+  );
+
+  const resVm1 = vmWsSent.find((m) => m.type === 'result' && m.id === 'cmd-vm-1');
+  const resVm2 = vmWsSent.find((m) => m.type === 'result' && m.id === 'cmd-vm-2');
+
+  check(
+    resVm1 && resVm1.ok === true &&
+    resVm2 && resVm2.ok === true &&
+    (vmAskByTab.get(101) || 0) === 0 &&
+    !vmUpdatedCalls.some((u) => u.tabId === 101) &&
+    vmCreatedCalls.length === 2 &&
+    vmCreatedCalls[0].url === 'https://gemini.google.com/u/1/app' &&
+    vmCreatedCalls[0].active === false &&
+    vmCreatedCalls[1].url === 'https://gemini.google.com/u/1/app' &&
+    vmCreatedCalls[1].active === false &&
+    vmPeakConcurrentTabAsks === 2,
+    'Busy active human foreground tab (101, isGenerating: true) is NEVER hijacked; two-stage gb-ask-submitted lock runs 2 background /u/1/app tabs concurrently (peak=2)',
+    {
+      humanTabAsks: vmAskByTab.get(101) || 0,
+      vmCreatedCalls,
+      vmPeakConcurrentTabAsks,
+      resVm1,
+      resVm2,
+    },
+  );
+
+  // Verify LRU eviction when createdTabs.size > maxPoolTabs (maxPoolTabs=2, force-creating 3rd pool tab evicts oldest pool tab 201, never human tab 101)
+  gbPool.setMaxPoolTabs(2);
+  vmMockSocket.onmessage({
+    data: JSON.stringify({
+      type: 'cmd',
+      id: 'cmd-vm-3',
+      cmd: 'ask',
+      payload: {
+        prompt: 'Worker 3 triggers LRU eviction of oldest idle pool tab',
+        provider: 'gemini',
+        workerId: 'w-vm-3',
+        newChat: true,
+        newTab: true,
+        isolateTab: true,
+        maxPoolTabs: 2,
+      },
+    }),
+  });
+  await waitFor(
+    () => vmWsSent.some((m) => m.type === 'result' && m.id === 'cmd-vm-3'),
+    5000,
+    'cmd-vm-3 LRU eviction ask complete',
+  );
+
+  check(
+    vmRemovedTabIds.includes(201) &&
+    !vmRemovedTabIds.includes(101) &&
+    gbPool.createdTabs.size <= 2 &&
+    vmTabs.some((t) => t.id === 101),
+    'LRU pool eviction removes oldest idle extension-created tab (201) when createdTabs.size > maxPoolTabs (2) while leaving human tab (101) untouched',
+    {
+      vmRemovedTabIds,
+      remainingPoolTabIds: [...gbPool.createdTabs],
+      openVmTabIds: vmTabs.map((t) => t.id),
+    },
+  );
+
+  for (const h of vmTimers) {
+    clearTimeout(h);
+    clearInterval(h);
+  }
+  vmTimers.clear();
+
+  // 6d. Web Console Dedicated Worker Browser & Multi-Tab Pool Controls + Bilingual I18N Parity
+  check(
+    uiHtml.includes('id="workerBrowserPanel"') &&
+    uiHtml.includes('id="cfgMaxConcurrency"') &&
+    uiHtml.includes('id="cfgMaxPoolTabs"') &&
+    uiHtml.includes('id="wbBrowserSelect"') &&
+    uiHtml.includes('id="wbStartBtn"') &&
+    uiHtml.includes('id="wbStopBtn"') &&
+    uiHtml.includes('id="wbCloseIdleTabsBtn"') &&
+    enKeys.length === zhKeys.length &&
+    onlyInEn.length === 0 &&
+    onlyInZh.length === 0 &&
+    placeholderMismatches.length === 0 &&
+    missingInEn.length === 0 &&
+    missingInZh.length === 0,
+    'Web Console (GET /) renders #workerBrowserPanel, #cfgMaxConcurrency, and #cfgMaxPoolTabs with 100% EN/zh I18N key & {var} parity (' + enKeys.length + ' keys)',
+    {
+      hasWorkerBrowserPanel: uiHtml.includes('id="workerBrowserPanel"'),
+      hasCfgMaxConcurrency: uiHtml.includes('id="cfgMaxConcurrency"'),
+      hasCfgMaxPoolTabs: uiHtml.includes('id="cfgMaxPoolTabs"'),
+      i18nKeyCount: enKeys.length,
+    },
+  );
+
   console.log('\nv0.5.1 roadmap test ' + (process.exitCode ? 'FAILED' : 'PASSED') + ' (' + passed + ' checks)');
 } catch (e) {
   console.error('TEST ERROR:', e);
@@ -1601,8 +2270,10 @@ try {
   try { await fetch(RELAY_BASE + '/remote-mcp/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch (_) { /* ignore */ }
   try { wsA && wsA.close(); } catch (_) { /* ignore */ }
   try { wsB && wsB.close(); } catch (_) { /* ignore */ }
+  try { poolWs && poolWs.close(); } catch (_) { /* ignore */ }
   try { mcpProc && mcpProc.stdin && mcpProc.stdin.end(); } catch (_) { /* ignore */ }
   try { mcpProc && mcpProc.kill(); } catch (_) { /* ignore */ }
+  try { poolRelay && poolRelay.kill(); } catch (_) { /* ignore */ }
   try { relay && relay.kill(); } catch (_) { /* ignore */ }
   await sleep(300);
   try { fs.rmSync(TMP_ROOT, { recursive: true, force: true }); } catch (_) { /* ignore */ }

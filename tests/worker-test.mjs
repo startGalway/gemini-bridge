@@ -325,29 +325,31 @@ try {
     : [];
   const expectedTools = [
     'gemini_worker_submit',
+    'gemini_worker_wait',
     'gemini_worker_status',
     'gemini_worker_followup',
     'gemini_worker_list',
     'gemini_worker_cancel',
   ];
   check(
-    expectedTools.every((n) => toolNames.includes(n)) && toolNames.length === 5,
-    'MCP tools/list exposes all 5 worker tools',
+    expectedTools.every((n) => toolNames.includes(n)) && toolNames.length === 6,
+    'MCP tools/list exposes all 6 worker tools',
     toolNames,
   );
 
-  // tools/call: gemini_worker_submit
+  // tools/call: gemini_worker_submit (explicit wait: false + requireResultFile: true for async-queued + resultFile flow)
   const mcpSubmitResp = await mcp.request('tools/call', {
     name: 'gemini_worker_submit',
-    arguments: { prompt: 'MCP submitted task' },
+    arguments: { prompt: 'MCP submitted task', wait: false, requireResultFile: true },
   });
   const mcpSubmitData = parseMcpToolPayload(mcpSubmitResp);
   check(
     mcpSubmitResp.result && !mcpSubmitResp.result.isError &&
     mcpSubmitData && mcpSubmitData.ok === true &&
+    mcpSubmitData.data.status === 'queued' &&
     typeof mcpSubmitData.data.taskId === 'string' &&
     typeof mcpSubmitData.data.workerId === 'string',
-    'MCP gemini_worker_submit submits async task',
+    'MCP gemini_worker_submit (wait: false) submits async task',
     mcpSubmitData,
   );
   const mcpTask1 = mcpSubmitData.data;
@@ -372,10 +374,10 @@ try {
     mcpStatusData.data,
   );
 
-  // tools/call: gemini_worker_followup
+  // tools/call: gemini_worker_followup (explicit wait: false for async-queued flow)
   const mcpFollowResp = await mcp.request('tools/call', {
     name: 'gemini_worker_followup',
-    arguments: { workerId: mcpTask1.workerId, prompt: 'MCP followup revision' },
+    arguments: { workerId: mcpTask1.workerId, prompt: 'MCP followup revision', wait: false },
   });
   const mcpFollowData = parseMcpToolPayload(mcpFollowResp);
   check(
@@ -412,6 +414,7 @@ try {
       provider: 'chatgpt',
       promptPrefix: '@webcodex',
       attachments: [sampleFile],
+      wait: false,
     },
   });
   const mcpChatGptData = parseMcpToolPayload(mcpChatGptResp);

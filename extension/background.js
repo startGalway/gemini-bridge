@@ -5,6 +5,7 @@
 // commands to the content script running inside the user's real Gemini tab.
 
 const DEFAULT_RELAY = 'ws://127.0.0.1:8765/ws';
+const CANDIDATE_RELAY_PORTS = [8765, 8767, 8768, 8769, 8770, 18765];
 const PROVIDERS = {
   gemini: {
     name: 'gemini',
@@ -62,9 +63,12 @@ class BridgeError extends Error {
 
 let socket = null;
 let relayUrl = DEFAULT_RELAY;
+let relayUrlManual = false;
 let relayToken = '';
 let reconnectDelayMs = 1000;
 let reconnectTimer = null;
+let consecutiveFailures = 0;
+let connectEpoch = 0;
 let lastError = '';
 const createdTabs = new Set();
 
@@ -103,10 +107,84 @@ function isOpen() {
   return !!socket && socket.readyState === WebSocket.OPEN;
 }
 
+function isValidWsRelayUrl(url) {
+  return typeof url === 'string' && /^wss?:\/\/[^\s]+$/i.test(url.trim());
+}
+
+function isDefaultLoopbackRelay(url) {
+  const s = typeof url === 'string' ? url.trim().toLowerCase() : '';
+  return s === 'ws://127.0.0.1:8765/ws' || s === 'ws://localhost:8765/ws';
+}
+
+function isGeminiBridgeStatusJson(json) {
+  return !!(
+    json &&
+    json.ok === true &&
+    json.data &&
+    Array.isArray(json.data.supportedProviders) &&
+    typeof json.data.extensionConnected === 'boolean'
+  );
+}
+
+async function loadDefaultRelayUrl() {
+  try {
+    const defaultsUrl = chrome.runtime.getURL('relay-defaults.json');
+    const res = await fetch(defaultsUrl, { cache: 'no-store' });
+    if (res && res.ok) {
+      const json = await res.json();
+      if (json && isValidWsRelayUrl(json.relayUrl)) {
+        return json.relayUrl.trim();
+      }
+    }
+  } catch (e) {
+    log('loadDefaultRelayUrl failed', e);
+  }
+  return DEFAULT_RELAY;
+}
+
+async function probeRelayPort(port) {
+  try {
+    const fetchOpts = { signal: AbortSignal.timeout(600) };
+    if (relayToken) {
+      fetchOpts.headers = { 'x-bridge-token': relayToken };
+    }
+    const res = await fetch('http://127.0.0.1:' + port + '/status', fetchOpts);
+    if (!res || !res.ok) return null;
+    const json = await res.json();
+    if (isGeminiBridgeStatusJson(json)) {
+      return 'ws://127.0.0.1:' + port + '/ws';
+    }
+  } catch (_) {
+    // Port closed, timed out, or non-Gemini-Bridge service
+  }
+  return null;
+}
+
+async function discoverRelayUrl() {
+  const results = await Promise.all(CANDIDATE_RELAY_PORTS.map((p) => probeRelayPort(p)));
+  for (const found of results) {
+    if (found) return found;
+  }
+  return null;
+}
+
 async function loadSettings() {
   try {
-    const saved = await chrome.storage.local.get(['relayUrl', 'relayToken', 'dailyDate', 'dailyAsks', 'lastAskFinishedAt']);
-    if (typeof saved.relayUrl === 'string' && saved.relayUrl.trim()) relayUrl = saved.relayUrl.trim();
+    const saved = await chrome.storage.local.get([
+      'relayUrl',
+      'relayToken',
+      'relayUrlManual',
+      'dailyDate',
+      'dailyAsks',
+      'lastAskFinishedAt',
+    ]);
+    if (saved.relayUrlManual === true && typeof saved.relayUrl === 'string' && saved.relayUrl.trim()) {
+      relayUrlManual = true;
+      relayUrl = saved.relayUrl.trim();
+    } else {
+      relayUrlManual = false;
+      relayUrl = await loadDefaultRelayUrl();
+    }
     if (typeof saved.relayToken === 'string') relayToken = saved.relayToken;
     const today = localDateKey();
     if (saved.dailyDate === today && Number.isFinite(saved.dailyAsks) && saved.dailyAsks >= 0) {
@@ -140,8 +218,27 @@ function scheduleReconnect() {
   if (reconnectTimer) return;
   const delay = reconnectDelayMs;
   reconnectDelayMs = Math.min(Math.round(reconnectDelayMs * 1.6), 10000);
-  reconnectTimer = setTimeout(() => {
+  const epoch = connectEpoch;
+  reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
+    if (epoch !== connectEpoch) return;
+    if (consecutiveFailures >= 1 && (!relayUrlManual || isDefaultLoopbackRelay(relayUrl))) {
+      try {
+        const discovered = await discoverRelayUrl();
+        if (epoch !== connectEpoch) return;
+        if (discovered && discovered !== relayUrl) {
+          log('discovered Gemini Bridge relay at', discovered, '(was', relayUrl + ')');
+          relayUrl = discovered;
+          reconnectDelayMs = 1000;
+          if (!relayUrlManual) {
+            chrome.storage.local.set({ relayUrl: discovered, relayUrlManual: false }).catch(() => {});
+          }
+        }
+      } catch (e) {
+        log('discoverRelayUrl failed', e);
+      }
+    }
+    if (epoch !== connectEpoch) return;
     connect();
   }, delay);
 }
@@ -156,6 +253,7 @@ function connect() {
     s = new WebSocket(buildUrl());
   } catch (e) {
     lastError = String((e && e.message) || e);
+    consecutiveFailures += 1;
     scheduleReconnect();
     return;
   }
@@ -163,6 +261,7 @@ function connect() {
 
   s.onopen = () => {
     if (socket !== s) return;
+    consecutiveFailures = 0;
     reconnectDelayMs = 1000;
     lastError = '';
     setBadge(true);
@@ -193,12 +292,15 @@ function connect() {
   };
 
   s.onerror = () => {
-    if (socket === s) lastError = 'WebSocket connection error';
+    if (socket === s) {
+      lastError = 'WebSocket connection error';
+    }
   };
 
   s.onclose = () => {
     if (socket !== s) return;
     socket = null;
+    consecutiveFailures += 1;
     setBadge(false);
     scheduleReconnect();
   };
@@ -499,20 +601,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return;
   }
   if (msg.type === 'gb-set-relay') {
-    const url = String(msg.relayUrl || '').trim() || DEFAULT_RELAY;
+    const rawUrl = String(msg.relayUrl || '').trim();
+    const manual = Boolean(rawUrl);
     const token = String(msg.relayToken || '');
-    chrome.storage.local.set({ relayUrl: url, relayToken: token }).then(() => {
-      relayUrl = url;
-      relayToken = token;
-      if (socket) {
-        const old = socket;
-        socket = null;
-        try { old.close(); } catch (_) { /* ignore */ }
-      }
-      reconnectDelayMs = 500;
-      connect();
-      sendResponse({ ok: true, relayUrl: url });
-    }).catch((e) => sendResponse({ ok: false, error: String(e) }));
+    Promise.resolve(manual ? rawUrl : loadDefaultRelayUrl())
+      .then(async (url) => {
+        await chrome.storage.local.set({ relayUrl: url, relayToken: token, relayUrlManual: manual });
+        connectEpoch += 1;
+        relayUrl = url;
+        relayUrlManual = manual;
+        relayToken = token;
+        consecutiveFailures = 0;
+        if (socket) {
+          const old = socket;
+          socket = null;
+          try { old.close(); } catch (_) { /* ignore */ }
+        }
+        reconnectDelayMs = 500;
+        connect();
+        sendResponse({ ok: true, relayUrl: url, relayUrlManual: manual });
+      })
+      .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true;
   }
 });

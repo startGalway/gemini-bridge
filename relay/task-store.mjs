@@ -44,9 +44,25 @@ export function generateWorkerId() {
   return 'w-' + crypto.randomBytes(4).toString('hex');
 }
 
-export function buildWrappedPrompt({ prompt, worktree, branch, resultFile, doneMarker, promptPrefix }) {
-  const lines = [];
+export function isTerminalStatus(status) {
+  return status === 'done' || status === 'failed' || status === 'blocked' || status === 'cancelled';
+}
+
+export function buildWrappedPrompt({ prompt, worktree, branch, resultFile, doneMarker, promptPrefix, requireResultFile }) {
   const prefix = typeof promptPrefix === 'string' ? promptPrefix.trim() : '';
+  const needsContractFile = Boolean(worktree || requireResultFile);
+
+  if (!needsContractFile) {
+    const headerLines = [];
+    if (prefix) headerLines.push(prefix);
+    if (doneMarker) {
+      headerLines.push(`When your answer is complete, end your final reply with ${doneMarker} on its own line.`);
+    }
+    if (!headerLines.length) return String(prompt);
+    return headerLines.join('\n') + '\n\n' + prompt;
+  }
+
+  const lines = [];
   if (prefix) lines.push(prefix);
   lines.push('[Worker Execution Contract]');
   if (worktree) lines.push(`- Target worktree: ${worktree}`);
@@ -82,6 +98,7 @@ export class TaskStore {
     this.stateFile = path.join(this.stateDir, 'state.json');
     this.workers = new Map(); // workerId -> Worker
     this.tasks = new Map();   // taskId -> Task
+    this.waiters = new Map(); // taskId -> Set<resolve>
     this.settings = {};       // persisted relay settings
     this.ensureDirs();
     this.load();
@@ -238,6 +255,87 @@ export class TaskStore {
     return task;
   }
 
+  isTerminalStatus(status) {
+    return isTerminalStatus(status);
+  }
+
+  notifyWaiters(task) {
+    if (!task || !task.taskId) return;
+    const set = this.waiters.get(task.taskId);
+    if (!set || set.size === 0) return;
+    this.waiters.delete(task.taskId);
+    for (const resolve of set) {
+      try {
+        resolve(task);
+      } catch (_) { /* ignore */ }
+    }
+  }
+
+  waitForTask(taskId, timeoutMs = 600000, signal = null) {
+    const existing = this.getTask(taskId, { refreshResult: true });
+    if (!existing) {
+      return Promise.resolve({ task: null, timedOut: false });
+    }
+    if (isTerminalStatus(existing.status)) {
+      return Promise.resolve({ task: existing, timedOut: false });
+    }
+    if (signal && signal.aborted) {
+      return Promise.resolve({ task: existing, timedOut: false, aborted: true });
+    }
+
+    const waitMs = Math.max(1, Number(timeoutMs) || 600000);
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        const set = this.waiters.get(taskId);
+        if (set) {
+          set.delete(onDone);
+          if (set.size === 0) this.waiters.delete(taskId);
+        }
+        if (signal && typeof signal.removeEventListener === 'function') {
+          signal.removeEventListener('abort', onAbort);
+        }
+      };
+
+      const finish = (payload) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(payload);
+      };
+
+      const onDone = (task) => {
+        const latest = this.getTask(taskId, { refreshResult: true }) || task;
+        finish({ task: latest, timedOut: false });
+      };
+
+      const onAbort = () => {
+        finish({ task: this.getTask(taskId, { refreshResult: true }), timedOut: false, aborted: true });
+      };
+
+      let set = this.waiters.get(taskId);
+      if (!set) {
+        set = new Set();
+        this.waiters.set(taskId, set);
+      }
+      set.add(onDone);
+
+      timer = setTimeout(() => {
+        finish({ task: this.getTask(taskId, { refreshResult: true }), timedOut: true });
+      }, waitMs);
+
+      if (signal && typeof signal.addEventListener === 'function') {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    });
+  }
+
   listTasks({ limit = 50 } = {}) {
     const all = Array.from(this.tasks.values()).sort((a, b) => b.createdAt - a.createdAt);
     return limit > 0 ? all.slice(0, limit) : all;
@@ -253,6 +351,7 @@ export class TaskStore {
     resultFile,
     promptPrefix,
     attachments,
+    requireResultFile,
   }) {
     const now = Date.now();
     const taskId = generateTaskId();
@@ -309,6 +408,7 @@ export class TaskStore {
       resultFile: resolvedResultFile,
       doneMarker: resolvedDoneMarker,
       promptPrefix,
+      requireResultFile: requireResultFile === true,
     });
 
     const task = {
@@ -355,6 +455,7 @@ export class TaskStore {
     task.status = 'cancelled';
     task.finishedAt = Date.now();
     this.save();
+    this.notifyWaiters(task);
     return task;
   }
 
@@ -412,6 +513,7 @@ export class TaskStore {
 
     task.finishedAt = now;
     this.save();
+    this.notifyWaiters(task);
     return task;
   }
 }

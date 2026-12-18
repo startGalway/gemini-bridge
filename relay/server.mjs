@@ -19,7 +19,7 @@ const UI_HTML_PATH = path.join(__dirname, 'ui.html');
 const REMOTE_MCP_SCRIPT = path.join(ROOT, 'remote-mcp', 'server.mjs');
 const REMOTE_TOKEN_FILE = path.join(STATE_DIR, 'remote-mcp.json');
 
-const VERSION = '0.5.0';
+const VERSION = '0.5.1';
 const HOST = process.env.GB_HOST || '127.0.0.1';
 const PORT = Number(process.env.GB_PORT || 8765);
 const TOKEN = process.env.GB_TOKEN || '';
@@ -1027,6 +1027,7 @@ function submitAsyncTask(body, { forcedWorker = null, forceFollowup = false } = 
     resultFile: body.resultFile,
     promptPrefix,
     attachments: attCheck.items,
+    requireResultFile: body.requireResultFile === true,
   });
 
   const timeoutMs = clamp(Number(body.timeoutMs) || DEFAULT_TASK_TIMEOUT_MS, 5000, 1200000);
@@ -1448,6 +1449,38 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    const waitTaskMatch = req.method === 'GET' ? pathname.match(/^\/tasks\/([^/]+)\/wait$/) : null;
+    if (waitTaskMatch) {
+      const taskId = decodeURIComponent(waitTaskMatch[1]);
+      const existing = taskStore.getTask(taskId, { refreshResult: true });
+      if (!existing) {
+        sendJson(res, 404, { ok: false, error: { code: 'TASK_NOT_FOUND', message: '任务不存在: ' + taskId } });
+        return;
+      }
+      const timeoutParam = url.searchParams.get('timeoutMs');
+      const parsedTimeout = timeoutParam != null && timeoutParam !== '' ? Number(timeoutParam) : DEFAULT_TASK_TIMEOUT_MS;
+      const waitMs = clamp(Number.isFinite(parsedTimeout) ? parsedTimeout : DEFAULT_TASK_TIMEOUT_MS, 1000, 1200000);
+      if (typeof res.setTimeout === 'function') res.setTimeout(waitMs + 30000);
+      const abortCtrl = new AbortController();
+      const onReqClose = () => {
+        if (!req.complete) abortCtrl.abort();
+      };
+      const onResClose = () => {
+        if (!res.writableEnded) abortCtrl.abort();
+      };
+      req.on('close', onReqClose);
+      res.on('close', onResClose);
+      try {
+        const { task, timedOut } = await taskStore.waitForTask(taskId, waitMs, abortCtrl.signal);
+        if (abortCtrl.signal.aborted || res.writableEnded || res.destroyed) return;
+        sendJson(res, 200, { ok: true, data: task, timedOut: !!timedOut });
+      } finally {
+        req.off('close', onReqClose);
+        res.off('close', onResClose);
+      }
+      return;
+    }
+
     const taskMatch = req.method === 'GET' ? pathname.match(/^\/tasks\/([^/]+)$/) : null;
     if (taskMatch) {
       const taskId = decodeURIComponent(taskMatch[1]);
@@ -1533,7 +1566,7 @@ server.on('error', (e) => {
 server.listen(PORT, HOST, () => {
   console.log('Gemini Bridge relay v' + VERSION);
   console.log('  Web UI   : http://' + HOST + ':' + PORT + '/');
-  console.log('  HTTP API : http://' + HOST + ':' + PORT + '  (GET /status, GET|POST /config, GET|POST|DELETE /projects, GET /remote-mcp/audit, POST /remote-mcp/start|stop, POST /tasks, POST /ask, POST /probe)');
+  console.log('  HTTP API : http://' + HOST + ':' + PORT + '  (GET /status, GET|POST /config, GET|POST|DELETE /projects, GET /remote-mcp/audit, POST /remote-mcp/start|stop, POST /tasks, GET /tasks/:id/wait, POST /ask, POST /probe)');
   console.log('  Extension: ws://' + HOST + ':' + PORT + '/ws');
   console.log('  Pacing   : ask interval ' + settings.minIntervalMs + 'ms + random 0..' + settings.jitterMs + 'ms, daily limit ' + (settings.dailyLimit > 0 ? settings.dailyLimit : 'unlimited'));
   console.log('  Workspace: ' + settings.workspaceDir + ' (remote-mcp port ' + settings.remoteMcpPort + ', mode ' + (settings.remoteMcpReadOnly ? 'READ-ONLY' : 'FULL ACCESS') + ')');

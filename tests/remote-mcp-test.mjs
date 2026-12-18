@@ -148,7 +148,7 @@ try {
   const statusAfterCfg = await (await fetch(RELAY_BASE + '/status')).json();
   check(
     statusAfterCfg.ok === true &&
-    statusAfterCfg.data.version === '0.5.0' &&
+    /^0\.5\./.test(String(statusAfterCfg.data.version || '')) &&
     statusAfterCfg.data.defaultPromptPrefix === '@workspace' &&
     statusAfterCfg.data.dailyLimit === 77 &&
     statusAfterCfg.data.minIntervalMs === 1200 &&

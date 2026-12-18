@@ -15,8 +15,9 @@ const execFileAsync = promisify(execFile);
 const PROTOCOL_VERSION = '2024-11-05';
 const SERVER_INFO = {
   name: 'gemini-bridge-worker',
-  version: '0.5.0',
+  version: '0.5.1',
 };
+const DEFAULT_WAIT_TIMEOUT_MS = 600000;
 
 const RELAY_URL = (
   process.env.GB_RELAY ||
@@ -110,11 +111,51 @@ async function createGitWorktree({ repo, workerId, worktree, branch }) {
   };
 }
 
+function clampWaitTimeoutMs(raw, fallback = DEFAULT_WAIT_TIMEOUT_MS) {
+  const n = typeof raw === 'number' && Number.isFinite(raw) ? raw : fallback;
+  return Math.min(1200000, Math.max(1000, Math.round(n)));
+}
+
+async function waitForTaskWithProgress(taskId, timeoutMs, requestParams) {
+  const waitMs = clampWaitTimeoutMs(timeoutMs, DEFAULT_WAIT_TIMEOUT_MS);
+  const progressToken = (requestParams && requestParams._meta && requestParams._meta.progressToken !== undefined)
+    ? requestParams._meta.progressToken
+    : undefined;
+
+  let progressTimer = null;
+  let tick = 0;
+  if (progressToken !== undefined) {
+    progressTimer = setInterval(() => {
+      tick += 1;
+      try {
+        sendJsonRpc({
+          jsonrpc: '2.0',
+          method: 'notifications/progress',
+          params: {
+            progressToken,
+            progress: tick,
+            message: 'Waiting for worker task ' + taskId + ' (' + (tick * 15) + 's elapsed)...',
+          },
+        });
+      } catch (_) { /* ignore */ }
+    }, 15000);
+    if (progressTimer.unref) progressTimer.unref();
+  }
+
+  try {
+    const apiPath = '/tasks/' + encodeURIComponent(taskId) + '/wait?timeoutMs=' + encodeURIComponent(String(waitMs));
+    const { data } = await callRelay('GET', apiPath, undefined, waitMs + 15000);
+    return data;
+  } finally {
+    if (progressTimer) clearInterval(progressTimer);
+  }
+}
+
 const TOOLS = [
   {
     name: 'gemini_worker_submit',
     description:
-      'Submit an asynchronous coding or research task to a Gemini web worker via the local Gemini Bridge relay. Optionally creates an isolated git worktree and branch before submitting.',
+      'Submit a coding, research, or multimodal task to a Gemini or ChatGPT web worker via the local Gemini Bridge relay. By default (wait: true) it awaits completion via event-driven relay callback and returns the finished result in ONE call (no polling needed). Pass wait: false to return immediately with a queued receipt for batching multiple tasks. Optionally creates an isolated git worktree and branch before submitting.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -168,15 +209,43 @@ const TOOLS = [
           type: 'string',
           description: 'Optional prefix prepended to the wrapped prompt (e.g. "@workspace" or your custom MCP connector mention). Overrides GB_PROMPT_PREFIX when set; pass "" to disable.',
         },
+        wait: {
+          type: 'boolean',
+          description: 'Wait for task completion via event-driven relay callback and return the finished task in one call (default true). Set to false to return immediately with a queued receipt for batching.',
+        },
+        requireResultFile: {
+          type: 'boolean',
+          description: 'If true, include the [Worker Execution Contract] and resultFile JSON instruction in the prompt even without a worktree (default false; automatically included when worktree/createWorktree is set).',
+        },
       },
       required: ['prompt'],
       additionalProperties: false,
     },
   },
   {
+    name: 'gemini_worker_wait',
+    description:
+      'Wait for a queued or running worker task to reach a terminal status (done, failed, blocked, cancelled) via the relay event-driven callback (zero polling) and return the final task payload immediately upon completion.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: {
+          type: 'string',
+          description: 'The taskId returned by gemini_worker_submit or gemini_worker_followup.',
+        },
+        timeoutMs: {
+          type: 'number',
+          description: 'Max wait time in milliseconds (default 600000, range 1000-1200000).',
+        },
+      },
+      required: ['taskId'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'gemini_worker_status',
     description:
-      'Check the current status, output text, resultJson, geminiUrl, and metadata of an async Gemini worker task.',
+      'Check the current status, output text, resultJson, geminiUrl, and metadata of an async Gemini worker task without blocking.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -192,7 +261,7 @@ const TOOLS = [
   {
     name: 'gemini_worker_followup',
     description:
-      'Send a follow-up prompt to an existing Gemini worker, reusing its saved Gemini chat URL, worktree, and branch.',
+      'Send a follow-up prompt to an existing Gemini/ChatGPT worker, reusing its saved chat URL, worktree, and branch. By default (wait: true) it awaits completion via event-driven relay callback and returns the finished result in ONE call. Pass wait: false to return immediately with a queued receipt.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -216,6 +285,14 @@ const TOOLS = [
         promptPrefix: {
           type: 'string',
           description: 'Optional prefix prepended to the follow-up prompt (e.g. "@workspace" or your custom MCP connector mention). Overrides GB_PROMPT_PREFIX when set; pass "" to disable.',
+        },
+        wait: {
+          type: 'boolean',
+          description: 'Wait for follow-up completion via event-driven relay callback and return the finished task in one call (default true). Set to false to return immediately with a queued receipt.',
+        },
+        requireResultFile: {
+          type: 'boolean',
+          description: 'Optional: force including the [Worker Execution Contract] and resultFile JSON instruction even if the worker has no worktree.',
         },
       },
       required: ['workerId', 'prompt'],
@@ -268,7 +345,7 @@ function toolResult(payload, isError = false) {
   return res;
 }
 
-async function handleToolCall(name, rawArgs) {
+async function handleToolCall(name, rawArgs, requestParams = {}) {
   const args = (rawArgs && typeof rawArgs === 'object') ? rawArgs : {};
 
   if (name === 'gemini_worker_submit') {
@@ -305,11 +382,29 @@ async function handleToolCall(name, rawArgs) {
     if (typeof args.newChat === 'boolean') body.newChat = args.newChat;
     if (typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs)) body.timeoutMs = args.timeoutMs;
     if (typeof args.doneMarker === 'string') body.doneMarker = args.doneMarker;
+    if (typeof args.requireResultFile === 'boolean') body.requireResultFile = args.requireResultFile;
     if (typeof args.promptPrefix === 'string') body.promptPrefix = args.promptPrefix;
     else if (DEFAULT_PROMPT_PREFIX) body.promptPrefix = DEFAULT_PROMPT_PREFIX;
 
     const { data } = await callRelay('POST', '/tasks', body, 30000);
-    return toolResult(data, !data.ok);
+    if (!data.ok || args.wait === false) {
+      return toolResult(data, !data.ok);
+    }
+    const taskId = data.data && data.data.taskId;
+    if (!taskId) {
+      return toolResult(data, false);
+    }
+    const waited = await waitForTaskWithProgress(taskId, args.timeoutMs, requestParams);
+    return toolResult(waited, !waited.ok);
+  }
+
+  if (name === 'gemini_worker_wait') {
+    const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
+    if (!taskId) {
+      return toolResult({ ok: false, error: { code: 'INVALID_ARGS', message: 'taskId is required' } }, true);
+    }
+    const waited = await waitForTaskWithProgress(taskId, args.timeoutMs, requestParams);
+    return toolResult(waited, !waited.ok);
   }
 
   if (name === 'gemini_worker_status') {
@@ -330,11 +425,20 @@ async function handleToolCall(name, rawArgs) {
     const body = { prompt };
     if (Array.isArray(args.attachments) && args.attachments.length) body.attachments = args.attachments;
     if (typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs)) body.timeoutMs = args.timeoutMs;
+    if (typeof args.requireResultFile === 'boolean') body.requireResultFile = args.requireResultFile;
     if (typeof args.promptPrefix === 'string') body.promptPrefix = args.promptPrefix;
     else if (DEFAULT_PROMPT_PREFIX) body.promptPrefix = DEFAULT_PROMPT_PREFIX;
 
     const { data } = await callRelay('POST', '/workers/' + encodeURIComponent(workerId) + '/followup', body, 30000);
-    return toolResult(data, !data.ok);
+    if (!data.ok || args.wait === false) {
+      return toolResult(data, !data.ok);
+    }
+    const taskId = data.data && data.data.taskId;
+    if (!taskId) {
+      return toolResult(data, false);
+    }
+    const waited = await waitForTaskWithProgress(taskId, args.timeoutMs, requestParams);
+    return toolResult(waited, !waited.ok);
   }
 
   if (name === 'gemini_worker_list') {
@@ -417,7 +521,7 @@ async function handleRequest(msg) {
       return;
     }
     try {
-      const result = await handleToolCall(toolName, params.arguments);
+      const result = await handleToolCall(toolName, params.arguments, params);
       sendResult(id, result);
     } catch (e) {
       if (e && typeof e.rpcCode === 'number') {
@@ -437,7 +541,7 @@ async function handleRequest(msg) {
 }
 
 let buffer = '';
-let processingChain = Promise.resolve();
+const activeRequests = new Set();
 
 function enqueueLine(rawLine) {
   const line = rawLine.replace(/\r$/, '').trim();
@@ -452,11 +556,15 @@ function enqueueLine(rawLine) {
     return;
   }
 
-  processingChain = processingChain
+  const p = Promise.resolve()
     .then(() => handleRequest(parsed))
     .catch((e) => {
       logErr('Unhandled request error: ' + ((e && e.stack) || String(e)));
+    })
+    .finally(() => {
+      activeRequests.delete(p);
     });
+  activeRequests.add(p);
 }
 
 process.stdin.setEncoding('utf8');
@@ -476,7 +584,7 @@ process.stdin.on('end', () => {
     buffer = '';
     enqueueLine(rest);
   }
-  processingChain.finally(() => {
+  Promise.allSettled(Array.from(activeRequests)).finally(() => {
     process.exit(0);
   });
 });

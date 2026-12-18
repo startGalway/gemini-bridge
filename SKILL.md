@@ -4,7 +4,7 @@ description: >-
   Orchestrator-first delegation skill: mount a logged-in Gemini or ChatGPT web session as an asynchronous subagent/worker for local coding agents via a local HTTP relay, Local Web Console, built-in Streamable HTTP Workspace MCP server (with OAuth 2.0 PKCE, Read-Only safety mode, multi-project inventory, and live audit diff log), managed Cloudflare Tunnel, Chrome/Edge MV3 extension, and stdio MCP server. Local agents should act as orchestrators and PREFER delegating execution-heavy tasks (coding, refactoring, testing, deep research, multimodal file analysis) to gemini-bridge workers with git worktree isolation, rather than performing heavy execution directly. Also use when the user asks to install, deploy, or set up gemini-bridge in one step.
 ---
 
-# Gemini Bridge (v0.5.0)
+# Gemini Bridge (v0.5.1)
 
 Zero-dependency, 100% self-contained local bridge that turns a real logged-in **Gemini** (`gemini.google.com`) or **ChatGPT** (`chatgpt.com`) browser tab into an autonomous async subagent/worker exposed over **Local Stdio MCP** (`mcp/server.mjs`), **HTTP + Local Web Console** (`http://127.0.0.1:8765/`), and **CLI** (`agent/ask.mjs`) — paired with a **Built-in Streamable HTTP Workspace MCP Server** (`remote-mcp/server.mjs` + `remote-mcp/oauth.mjs`) with OAuth 2.0 PKCE, Read-Only safety mode, Multi-Project Inventory, Managed Cloudflare Tunnel, and a Live Audit Log & Diff Viewer so the web model can read/edit files and run commands inside your isolated `git worktree` without any third-party web MCP plugin. No cookies are extracted and no undocumented web APIs are called.
 
@@ -15,7 +15,8 @@ Zero-dependency, 100% self-contained local bridge that turns a real logged-in **
 When `gemini-bridge` is enabled and online, the **local agent acts as the orchestrator**, not the primary executor:
 
 - **Prefer delegating execution tasks to `gemini-bridge`**: For multi-file coding, feature implementation, refactoring, test generation, deep web/document research, and multimodal file analysis (images, PDFs, audio, video), dispatch the work to a `gemini-bridge` worker (`gemini_worker_submit` with `createWorktree: true` for code edits) instead of executing everything inline locally.
-- **Local agent responsibilities**: Break down requirements, dispatch clear task contracts, poll `gemini_worker_status`, inspect `resultJson` + `git diff` + live MCP Audit Log + tests, send `gemini_worker_followup` for revisions in the same worker session, and merge/integrate verified changes.
+- **Local agent responsibilities**: Break down requirements, dispatch clear task contracts via `gemini_worker_submit` / `gemini_worker_followup` (which **default to `wait: true` event-driven callback** and return the completed answer in a single tool call — **NEVER use manual `sleep` or polling loops**!), inspect `resultJson` + `git diff` + live MCP Audit Log + tests, send `gemini_worker_followup` for revisions in the same worker session, and merge/integrate verified changes. For dispatching multiple tasks in a batch, pass `wait: false` and await each task with `gemini_worker_wait`.
+- **Clean prompt contract**: Pure research, Q&A, and multimodal analysis tasks (no `worktree` and no `requireResultFile: true`) send a clean prompt without `[Worker Execution Contract]` or any local filesystem paths. Coding tasks with `worktree` / `createWorktree: true` (or explicit `requireResultFile: true`) automatically include the full execution contract and `resultFile` JSON summary instructions.
 - **Read-Only mode awareness**: Before dispatching a code-modification task, remember that if the user enabled **Read-Only Safety Mode** (`remoteMcpReadOnly: true` / `GB_REMOTE_READONLY=1`), Workspace MCP blocks `write_file`, `edit_file`, and `run_command` with `READ_ONLY_MODE` (only read/search/list tools succeed). For read-only code review or research, Read-Only mode is ideal; for coding tasks that must modify files, ask the user to switch the Web Console toggle back to **Full Access** if blocked.
 - **When the local agent SHOULD execute directly (fallback exceptions)**:
   1. Trivial one-line edits or quick read-only lookups where dispatching a web worker adds unnecessary overhead;
@@ -34,7 +35,8 @@ When a user says **"deploy/install/set up gemini-bridge"** (or before first use 
    node <dir>/scripts/setup.mjs --json
    ```
    - Optional flags: `--workspace <dir>` (set default workspace root via `GB_WORKSPACE_DIR`), `--prefix @workspace` (auto-prepend a custom MCP connector mention such as `@workspace` to every worker prompt), `--agent auto|antigravity|cursor|claude|codex|all|none`, `--port 8765`.
-   - What it automates: verifies Node.js (>= 18), starts `relay/server.mjs` in the background if offline, reports the **Local Web Console** URL (`http://127.0.0.1:8765/`), registers `gemini-bridge-worker` in detected MCP configs (Antigravity / Cursor) without overwriting other servers, installs `SKILL.md`, and prints CLI registration commands for Claude Code / Codex.
+   - **Automatic port discovery (`relay-defaults.json`)**: If the default port (`8765`) is already occupied by another service, `setup.mjs` automatically selects a free port, writes the discovered `relayUrl` into `extension/relay-defaults.json`, and configures registered MCP clients to match. The Chrome/Edge extension automatically reads `extension/relay-defaults.json` and discovers the running relay port with zero manual popup editing.
+   - What it automates: verifies Node.js (>= 18), picks an available port (updating `extension/relay-defaults.json`), starts `relay/server.mjs` in the background if offline, reports the **Local Web Console** URL, registers `gemini-bridge-worker` in detected MCP configs (Antigravity / Cursor) without overwriting other servers, installs `SKILL.md`, and prints CLI registration commands for Claude Code / Codex.
 2. **If `extensionConnected` is `false` (one-time manual browser step)**:
    - Browsers forbid external scripts from silently loading unpacked extensions. Give the user the exact `extensionDir` path from the script output and ask them to:
      1. Open `chrome://extensions` or `edge://extensions`
@@ -62,7 +64,7 @@ When a user says **"deploy/install/set up gemini-bridge"** (or before first use 
 
 ## 2. Built-in Streamable HTTP Workspace MCP (`remote-mcp/server.mjs`)
 
-Gemini Bridge v0.5.0 ships a self-contained **Streamable HTTP MCP Server** (`remote-mcp/server.mjs`, `oauth.mjs`, `tools.mjs`) so no third-party web MCP plugin is required:
+Gemini Bridge v0.5.1 ships a self-contained **Streamable HTTP MCP Server** (`remote-mcp/server.mjs`, `oauth.mjs`, `tools.mjs`) so no third-party web MCP plugin is required:
 
 - **7 Workspace Tools**: `list_dir`, `search_files`, `read_file`, `write_file`, `edit_file`, `run_command`, plus `list_projects` (returns registered projects with `exists` & live `gitBranch`, active worktree, default workspace, and Read-Only status). The 6 coding tools also accept an optional `project` selector when no worktree task is active.
 - **Triple Auth Support** (default `127.0.0.1:8766`, static token in `<GB_STATE_DIR>/remote-mcp.json`, OAuth state in `<GB_STATE_DIR>/oauth.json`):
@@ -77,9 +79,9 @@ Gemini Bridge v0.5.0 ships a self-contained **Streamable HTTP MCP Server** (`rem
 
 ## 3. Subagent / Worker Workflows
 
-### A. Autonomous Coding Worker (with Git Worktree Isolation)
+### A. Autonomous Coding Worker (with Git Worktree Isolation & Event-Driven Callback)
 
-1. **Submit an async task**:
+1. **Submit and await completion in ONE call (`wait: true` is the default)**:
    - Via MCP (`gemini_worker_submit`):
      ```json
      {
@@ -90,18 +92,18 @@ Gemini Bridge v0.5.0 ships a self-contained **Streamable HTTP MCP Server** (`rem
        "promptPrefix": "@workspace"
      }
      ```
-     Creates `<repo>-worktrees/<id>` on branch `gb-worker-<id>` and immediately returns `{ taskId, workerId, provider, status: "queued", resultFile, doneMarker, worktree, branch }`. While this task is `running`, the built-in Workspace MCP automatically locks all tool calls to that worktree.
-   - Or via CLI:
+     Creates `<repo>-worktrees/<id>` on branch `gb-worker-<id>`, includes the `[Worker Execution Contract]` with `resultFile`, waits via the relay's zero-polling event callback (`GET /tasks/:id/wait`), and returns the completed task (`status`, `text`, `resultJson`, `geminiUrl`, `doneMarkerSeen`) in a single call. While this task is `running`, the built-in Workspace MCP automatically locks all tool calls to that worktree.
+   - Or via CLI (add `--wait` to block on the event callback and print the finished result):
      ```bash
-     node <dir>/agent/ask.mjs --submit --prefix @workspace --worktree /path/to/repo-worktrees/w1 --branch gb-worker-w1 "Implement feature X and run tests."
+     node <dir>/agent/ask.mjs --submit --wait --prefix @workspace --worktree /path/to/repo-worktrees/w1 --branch gb-worker-w1 "Implement feature X and run tests."
      ```
-2. **Poll status**:
-   - Call `gemini_worker_status` with `{ "taskId": "<taskId>" }` (or `node <dir>/agent/ask.mjs --task <taskId>`).
-   - Wait until `status` is `done`, `failed`, `blocked`, or `cancelled`.
+2. **Batch / non-blocking dispatch (`wait: false` + `gemini_worker_wait`)**:
+   - **Never use manual `sleep` or polling loops!** If you want to enqueue multiple tasks up front without blocking, pass `"wait": false` to `gemini_worker_submit` (or `gemini_worker_followup`) to receive an immediate `202 queued` receipt with `{ taskId, workerId, status: "queued" }`, then call `gemini_worker_wait` with `{ "taskId": "<taskId>" }` (or `node <dir>/agent/ask.mjs --task <taskId> --wait`) to wake up immediately when the task completes.
+   - Use `gemini_worker_status` only for non-blocking point-in-time inspection.
 3. **Verify & accept**:
    - Inspect `resultJson`, `doneMarkerSeen`, `text`, the Web Console Audit Log/Diff Viewer (if helpful), and run `git -C <worktree> diff` + tests before merging.
 4. **Follow up in the same web chat if revisions are needed**:
-   - Call `gemini_worker_followup` with `{ "workerId": "<workerId>", "prompt": "Fix the failing edge case." }` (or `node <dir>/agent/ask.mjs --followup <workerId> "..."`).
+   - Call `gemini_worker_followup` with `{ "workerId": "<workerId>", "prompt": "Fix the failing edge case." }` (defaults to `wait: true` and returns the completed revision in one call; or CLI `node <dir>/agent/ask.mjs --followup <workerId> --wait "..."`).
    - Automatically reuses the worker's bound `provider`, `geminiUrl` (chat URL), `worktree`, and `branch`.
 
 ### B. Multimodal File Analysis (Images, PDFs, Audio, Video, Code)
@@ -125,17 +127,18 @@ Pass local file paths in `attachments` (MCP) or `--file` (CLI, repeatable):
 ## 4. MCP Tools & CLI Reference
 
 ### Exposed Local Stdio MCP Tools (`<dir>/mcp/server.mjs`)
-- `gemini_worker_submit`: Async submit (`prompt`, optional `provider`: `"gemini"|"chatgpt"`, `attachments`, `promptPrefix`, `createWorktree`, `repo`, `worktree`, `branch`, `workerId`, `newChat`, `timeoutMs`, `doneMarker`).
-- `gemini_worker_status`: Fetch `status`, `provider`, `text`, `resultJson`, `uploadedAttachments`, `geminiUrl`, `doneMarkerSeen`, `autoAllowed`, and `error`.
-- `gemini_worker_followup`: Follow up on an existing `workerId` (also supports `attachments`, `promptPrefix`, `timeoutMs`).
+- `gemini_worker_submit`: Submit a worker task (`prompt`, optional `wait`: default `true` via event-driven callback / set `false` for non-blocking `queued` receipt, `requireResultFile`: default `false` unless `worktree`/`createWorktree` is set, `provider`: `"gemini"|"chatgpt"`, `attachments`, `promptPrefix`, `createWorktree`, `repo`, `worktree`, `branch`, `workerId`, `newChat`, `timeoutMs`, `doneMarker`).
+- `gemini_worker_wait`: Event-driven callback wait (`taskId`, optional `timeoutMs`) — blocks on `GET /tasks/:id/wait` with zero polling (emitting MCP progress notifications if `progressToken` is provided) and returns immediately when the task completes.
+- `gemini_worker_status`: Non-blocking snapshot of `status`, `provider`, `text`, `resultJson`, `uploadedAttachments`, `geminiUrl`, `doneMarkerSeen`, `autoAllowed`, and `error`.
+- `gemini_worker_followup`: Follow up on an existing `workerId` (defaults to `wait: true` event-driven callback; also supports `wait: false`, `requireResultFile`, `attachments`, `promptPrefix`, `timeoutMs`).
 - `gemini_worker_list`: List known workers and recent tasks.
 - `gemini_worker_cancel`: Cancel a still-queued task by `taskId`.
 
 ### CLI Commands
 ```bash
-node <dir>/agent/ask.mjs --submit [--provider gemini|chatgpt] [--prefix @workspace] [--file <path>] [--worktree <path>] "Task"
-node <dir>/agent/ask.mjs --task <taskId> --json
-node <dir>/agent/ask.mjs --followup <workerId> [--prefix @workspace] [--file <path>] "Revision"
+node <dir>/agent/ask.mjs --submit [--wait] [--provider gemini|chatgpt] [--prefix @workspace] [--file <path>] [--worktree <path>] "Task"
+node <dir>/agent/ask.mjs --task <taskId> [--wait] --json
+node <dir>/agent/ask.mjs --followup <workerId> [--wait] [--prefix @workspace] [--file <path>] "Revision"
 node <dir>/agent/ask.mjs --workers
 node <dir>/agent/ask.mjs --status
 node <dir>/agent/ask.mjs --probe [--provider chatgpt]

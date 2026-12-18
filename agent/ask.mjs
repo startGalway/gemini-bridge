@@ -34,9 +34,11 @@ const HELP = `Gemini Bridge CLI
   --yes               确认执行 --click-permission
   --relay <url>       中继地址（默认 http://127.0.0.1:8765，或环境变量 GB_RELAY / GB_PORT）
   --token <token>     中继访问令牌（中继设置了 GB_TOKEN 时使用，或环境变量 GB_TOKEN）
-  --submit            异步提交任务到 POST /tasks（立即返回 taskId / workerId）
-  --task <taskId>     查询指定异步任务的状态与输出（GET /tasks/:id）
-  --followup <id>     向已有 workerId 发送追问任务（POST /workers/:id/followup）
+  --submit            异步提交任务到 POST /tasks（默认立即返回 taskId / workerId；加 --wait 则事件回调等待完成）
+  --task <taskId>     查询指定异步任务的状态与输出（GET /tasks/:id；加 --wait 则事件回调等待完成）
+  --followup <id>     向已有 workerId 发送追问任务（POST /workers/:id/followup；加 --wait 则事件回调等待完成）
+  --wait              配合 --submit / --followup / --task 使用，调用 GET /tasks/:id/wait 事件回调等待任务完成并输出最终结果
+  --require-result-file  配合 --submit / --followup 强制要求在提示词中附带 resultFile JSON 合约（无 worktree 时生效）
   --workers           列出已记录的 worker 列表（GET /workers）
   --worker <id>       配合 --submit 指定 workerId
   --worktree <path>   配合 --submit 指定工作目录 / git worktree 路径
@@ -72,6 +74,8 @@ function parseArgs(argv) {
     submit: false,
     task: null,
     followup: null,
+    wait: false,
+    requireResultFile: false,
     workers: false,
     worker: undefined,
     provider: undefined,
@@ -103,6 +107,8 @@ function parseArgs(argv) {
     else if (a === '--submit') opts.submit = true;
     else if (a === '--task') opts.task = next();
     else if (a === '--followup') opts.followup = next();
+    else if (a === '--wait') opts.wait = true;
+    else if (a === '--require-result-file') opts.requireResultFile = true;
     else if (a === '--workers') opts.workers = true;
     else if (a === '--worker') opts.worker = next();
     else if (a === '--provider') opts.provider = String(next()).trim().toLowerCase();
@@ -164,6 +170,34 @@ function printError(err) {
   process.stderr.write('[' + code + '] ' + message + '\n');
   if (err && err.data && err.data.partialText) {
     process.stderr.write('\n--- 已收到的部分回复 ---\n' + err.data.partialText + '\n');
+  }
+}
+
+async function waitForTask(opts, taskId) {
+  const waitMs = Math.min(1200000, Math.max(1000, Number(opts.timeout) || 600000));
+  const apiPath = '/tasks/' + encodeURIComponent(taskId) + '/wait?timeoutMs=' + encodeURIComponent(String(waitMs));
+  return callRelay(opts, 'GET', apiPath, undefined, waitMs + 15000);
+}
+
+function printTaskResult(t, timedOut = false) {
+  process.stdout.write(
+    'taskId: ' + t.taskId + '\n' +
+    'workerId: ' + t.workerId + '\n' +
+    'status: ' + t.status + (timedOut ? ' (timedOut)' : '') + '\n' +
+    (t.worktree ? 'worktree: ' + t.worktree + '\n' : '') +
+    (t.branch ? 'branch: ' + t.branch + '\n' : '') +
+    (t.geminiUrl ? 'geminiUrl: ' + t.geminiUrl + '\n' : '') +
+    (t.resultFile ? 'resultFile: ' + t.resultFile + '\n' : '') +
+    (t.doneMarker ? 'doneMarkerSeen: ' + String(!!t.doneMarkerSeen) + '\n' : '')
+  );
+  if (t.resultJson) {
+    process.stdout.write('\n--- resultJson ---\n' + JSON.stringify(t.resultJson, null, 2) + '\n');
+  }
+  if (t.text) {
+    process.stdout.write('\n--- text ---\n' + String(t.text) + '\n');
+  }
+  if (t.error) {
+    process.stdout.write('\n--- error ---\n' + JSON.stringify(t.error, null, 2) + '\n');
   }
 }
 
@@ -239,29 +273,12 @@ async function main() {
   }
 
   if (opts.task) {
-    const { data } = await callRelay(opts, 'GET', '/tasks/' + encodeURIComponent(opts.task), undefined, 15000);
+    const { data } = opts.wait
+      ? await waitForTask(opts, opts.task)
+      : await callRelay(opts, 'GET', '/tasks/' + encodeURIComponent(opts.task), undefined, 15000);
     if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); if (!data.ok) process.exit(1); return; }
     if (!data.ok) { printError(data.error); process.exit(1); }
-    const t = data.data;
-    process.stdout.write(
-      'taskId: ' + t.taskId + '\n' +
-      'workerId: ' + t.workerId + '\n' +
-      'status: ' + t.status + '\n' +
-      (t.worktree ? 'worktree: ' + t.worktree + '\n' : '') +
-      (t.branch ? 'branch: ' + t.branch + '\n' : '') +
-      (t.geminiUrl ? 'geminiUrl: ' + t.geminiUrl + '\n' : '') +
-      (t.resultFile ? 'resultFile: ' + t.resultFile + '\n' : '') +
-      (t.doneMarker ? 'doneMarkerSeen: ' + String(!!t.doneMarkerSeen) + '\n' : '')
-    );
-    if (t.resultJson) {
-      process.stdout.write('\n--- resultJson ---\n' + JSON.stringify(t.resultJson, null, 2) + '\n');
-    }
-    if (t.text) {
-      process.stdout.write('\n--- text ---\n' + String(t.text) + '\n');
-    }
-    if (t.error) {
-      process.stdout.write('\n--- error ---\n' + JSON.stringify(t.error, null, 2) + '\n');
-    }
+    printTaskResult(data.data, !!data.timedOut);
     return;
   }
 
@@ -278,9 +295,21 @@ async function main() {
     if (opts.stable !== undefined) body.stableMs = opts.stable;
     if (opts.doneMarker !== undefined) body.doneMarker = opts.doneMarker;
     if (opts.prefix !== undefined) body.promptPrefix = opts.prefix;
+    if (opts.requireResultFile) body.requireResultFile = true;
     const { data } = await callRelay(opts, 'POST', '/workers/' + encodeURIComponent(opts.followup) + '/followup', body, 30000);
-    if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); if (!data.ok) process.exit(1); return; }
-    if (!data.ok) { printError(data.error); process.exit(1); }
+    if (!data.ok) {
+      if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); process.exit(1); }
+      printError(data.error);
+      process.exit(1);
+    }
+    if (opts.wait) {
+      const waited = await waitForTask(opts, data.data.taskId);
+      if (opts.json) { process.stdout.write(JSON.stringify(waited.data, null, 2) + '\n'); if (!waited.data.ok) process.exit(1); return; }
+      if (!waited.data.ok) { printError(waited.data.error); process.exit(1); }
+      printTaskResult(waited.data.data, !!waited.data.timedOut);
+      return;
+    }
+    if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); return; }
     const d = data.data;
     process.stdout.write(
       'taskId: ' + d.taskId + '\n' +
@@ -305,9 +334,21 @@ async function main() {
     if (opts.newChatExplicit !== undefined) body.newChat = opts.newChatExplicit;
     if (opts.timeout !== undefined) body.timeoutMs = opts.timeout;
     if (opts.stable !== undefined) body.stableMs = opts.stable;
+    if (opts.requireResultFile) body.requireResultFile = true;
     const { data } = await callRelay(opts, 'POST', '/tasks', body, 30000);
-    if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); if (!data.ok) process.exit(1); return; }
-    if (!data.ok) { printError(data.error); process.exit(1); }
+    if (!data.ok) {
+      if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); process.exit(1); }
+      printError(data.error);
+      process.exit(1);
+    }
+    if (opts.wait) {
+      const waited = await waitForTask(opts, data.data.taskId);
+      if (opts.json) { process.stdout.write(JSON.stringify(waited.data, null, 2) + '\n'); if (!waited.data.ok) process.exit(1); return; }
+      if (!waited.data.ok) { printError(waited.data.error); process.exit(1); }
+      printTaskResult(waited.data.data, !!waited.data.timedOut);
+      return;
+    }
+    if (opts.json) { process.stdout.write(JSON.stringify(data, null, 2) + '\n'); return; }
     const d = data.data;
     process.stdout.write(
       'taskId: ' + d.taskId + '\n' +

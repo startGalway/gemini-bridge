@@ -1,4 +1,4 @@
-// OpenAI & Anthropic Compatible Local HTTP Gateway for Gemini Bridge (v0.5.1).
+// OpenAI & Anthropic Compatible Local HTTP Gateway for Gemini Bridge (v0.5.2).
 // Exposes:
 //   - GET  /v1/models
 //   - GET  /v1/models/:id

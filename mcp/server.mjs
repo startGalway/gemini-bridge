@@ -15,20 +15,46 @@ const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const RELAY_ENTRY = path.join(ROOT_DIR, 'relay', 'server.mjs');
+const RELAY_DEFAULTS_PATH = path.join(ROOT_DIR, 'extension', 'relay-defaults.json');
 
 const PROTOCOL_VERSION = '2024-11-05';
 const SERVER_INFO = {
   name: 'gemini-bridge-worker',
-  version: '0.5.1',
+  version: '0.5.2',
 };
 const DEFAULT_WAIT_TIMEOUT_MS = 600000;
 const SUPPORTED_PROVIDERS = ['gemini', 'chatgpt', 'claude', 'deepseek', 'kimi', 'grok'];
 const SUPPORTED_MODES = ['default', 'deep_research', 'canvas', 'web_search'];
 
-const RELAY_URL = (
-  process.env.GB_RELAY ||
-  ('http://127.0.0.1:' + (process.env.GB_PORT || 8765))
-).replace(/\/+$/, '');
+function resolveRelayUrl(env = process.env, defaultsPath = RELAY_DEFAULTS_PATH) {
+  if (env.GB_RELAY && String(env.GB_RELAY).trim()) {
+    return String(env.GB_RELAY).trim().replace(/\/+$/, '');
+  }
+  if (env.GB_PORT !== undefined && String(env.GB_PORT).trim() !== '') {
+    return ('http://127.0.0.1:' + String(env.GB_PORT).trim()).replace(/\/+$/, '');
+  }
+  try {
+    if (fs.existsSync(defaultsPath)) {
+      const parsed = JSON.parse(fs.readFileSync(defaultsPath, 'utf8'));
+      const rawUrl = parsed && typeof parsed.relayUrl === 'string' ? parsed.relayUrl.trim() : '';
+      if (rawUrl) {
+        const u = new URL(rawUrl);
+        if (u.protocol === 'ws:' || u.protocol === 'wss:') {
+          const httpProto = u.protocol === 'wss:' ? 'https:' : 'http:';
+          return `${httpProto}//${u.host}`.replace(/\/+$/, '');
+        }
+        if (u.protocol === 'http:' || u.protocol === 'https:') {
+          return u.origin.replace(/\/+$/, '');
+        }
+      }
+    }
+  } catch (_) {
+    // Fall back to default localhost port
+  }
+  return 'http://127.0.0.1:8765';
+}
+
+const RELAY_URL = resolveRelayUrl();
 const RELAY_TOKEN = process.env.GB_TOKEN || '';
 const DEFAULT_PROMPT_PREFIX = String(process.env.GB_PROMPT_PREFIX || '').trim();
 
@@ -461,6 +487,10 @@ const TOOLS = [
           type: 'boolean',
           description: 'Optional: mark this task as a local coding/workspace task even without worktree or projectDir (applies coding-scoped connector prefix and workspace execution contract).',
         },
+        readOnly: {
+          type: 'boolean',
+          description: 'Optional: run this task in strict read-only inspection mode (no file edits, writes, deletions, or mutating commands). Cannot be combined with createWorktree: true. Persisted on the worker for follow-ups.',
+        },
         newChat: {
           type: 'boolean',
           description: 'Whether to start a new web chat. Defaults to true for new workers and false for existing workers.',
@@ -513,7 +543,7 @@ const TOOLS = [
   {
     name: 'gemini_worker_status',
     description:
-      'Check the current status, live progress, output text, resultJson, geminiUrl, and metadata of an async worker task without blocking.',
+      'Check the current status, live progress, output text, resultJson, readOnly flag, geminiUrl, and metadata of an async worker task without blocking.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -574,6 +604,10 @@ const TOOLS = [
         codingTask: {
           type: 'boolean',
           description: 'Optional: mark or override whether this follow-up is a local coding/workspace task.',
+        },
+        readOnly: {
+          type: 'boolean',
+          description: 'Optional: override strict read-only inspection mode for this follow-up. Omit to inherit the worker\'s saved readOnly setting.',
         },
         promptPrefix: {
           type: 'string',
@@ -652,6 +686,10 @@ async function handleToolCall(name, rawArgs, requestParams = {}) {
     let branch = args.branch ? String(args.branch).trim() : undefined;
     const repo = args.repo ? path.resolve(String(args.repo).trim()) : undefined;
 
+    if (args.readOnly === true && args.createWorktree === true) {
+      return toolResult({ ok: false, error: { code: 'READ_ONLY_CONFLICT', message: 'readOnly: true cannot be combined with createWorktree: true (creating a git worktree writes to .git and disk)' } }, true);
+    }
+
     if (args.createWorktree === true) {
       if (!repo) {
         return toolResult({ ok: false, error: { code: 'INVALID_ARGS', message: 'repo is required when createWorktree is true' } }, true);
@@ -693,6 +731,7 @@ async function handleToolCall(name, rawArgs, requestParams = {}) {
       if (resolvedProj !== undefined) body.projectDir = resolvedProj;
     }
     if (typeof args.codingTask === 'boolean') body.codingTask = args.codingTask;
+    if (typeof args.readOnly === 'boolean') body.readOnly = args.readOnly;
     if (typeof args.newChat === 'boolean') body.newChat = args.newChat;
     if (typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs)) body.timeoutMs = args.timeoutMs;
     if (typeof args.doneMarker === 'string') body.doneMarker = args.doneMarker;
@@ -747,6 +786,7 @@ async function handleToolCall(name, rawArgs, requestParams = {}) {
       if (resolvedProj !== undefined) body.projectDir = resolvedProj;
     }
     if (typeof args.codingTask === 'boolean') body.codingTask = args.codingTask;
+    if (typeof args.readOnly === 'boolean') body.readOnly = args.readOnly;
     if (typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs)) body.timeoutMs = args.timeoutMs;
     if (typeof args.requireResultFile === 'boolean') body.requireResultFile = args.requireResultFile;
     if (typeof args.promptPrefix === 'string') body.promptPrefix = args.promptPrefix;

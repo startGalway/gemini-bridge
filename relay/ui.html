@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Gemini Bridge v0.5.1 — Local Relay Dashboard</title>
+  <title>Gemini Bridge v0.5.2 — Local Relay Dashboard</title>
   <style>
     :root {
       --bg: #0b0f17;
@@ -1225,7 +1225,7 @@
         <div>
           <h1>
             <span data-i18n="header.title">Gemini Bridge</span>
-            <span class="version-tag" id="versionTag">v0.5.1</span>
+            <span class="version-tag" id="versionTag">v0.5.2</span>
           </h1>
           <div class="subtitle" data-i18n="header.subtitle">Local Relay, Multi-Session Pool, Workspace MCP &amp; /v1 IDE Gateway (127.0.0.1)</div>
         </div>
@@ -3159,7 +3159,7 @@
       }
 
       let currentLang = resolveInitialLang();
-      let currentRelayVersion = '0.5.1';
+      let currentRelayVersion = '0.5.2';
 
       function t(key, vars) {
         const dict = I18N[currentLang] || I18N.en;
@@ -3721,7 +3721,7 @@
       function renderStatus(s) {
         if (!s) return;
         lastStatusData = s;
-        const ver = s.version || '0.5.1';
+        const ver = s.version || '0.5.2';
         currentRelayVersion = ver;
         $('versionTag').textContent = 'v' + ver;
         document.title = t('app.title', { version: ver });

@@ -102,8 +102,41 @@ export function buildWrappedPrompt({
   promptPrefix,
   requireResultFile,
   externalCodingContract = false,
+  readOnly = false,
 }) {
   const prefix = typeof promptPrefix === 'string' ? promptPrefix.trim() : '';
+
+  if (readOnly) {
+    const targetWorkspace = worktree || projectDir || null;
+    const lines = [];
+    if (prefix) lines.push(prefix);
+    lines.push('[Worker Execution Contract]');
+    lines.push('- MODE: STRICT READ-ONLY (inspection only).');
+    if (worktree) {
+      lines.push(`- Target worktree: ${worktree}`);
+    } else if (projectDir) {
+      lines.push(`- Target workspace: ${projectDir}`);
+    }
+    if (branch) lines.push(`- Target branch: ${branch}`);
+    if (prefix) {
+      lines.push(`- Use ${prefix} MCP tools ONLY for read-only inspection (list, read, search)${targetWorkspace ? ' in this workspace' : ''}.`);
+    } else if (targetWorkspace) {
+      lines.push('- Use your connected workspace MCP tools ONLY for read-only inspection (list, read, search) in this workspace.');
+    } else {
+      lines.push('- ONLY perform read-only inspection (list, read, search).');
+    }
+    lines.push('- NEVER create, modify, overwrite, or delete any file, and NEVER run mutating commands.');
+    lines.push('- Do NOT write any result file to disk. Before finishing, output a fenced ```json summary block immediately before the completion marker:');
+    lines.push('  ```json');
+    lines.push('  { "status": "done"|"blocked"|"failed", "summary": "...", "filesChanged": [], "testsRun": [], "notes": "..." }');
+    lines.push('  ```');
+    if (doneMarker) {
+      lines.push(`- When inspection is complete, end your final reply with ${doneMarker} on its own line.`);
+    }
+    lines.push('');
+    lines.push(prompt);
+    return lines.join('\n');
+  }
 
   if (externalCodingContract) {
     const targetWorkspace = worktree || projectDir || null;
@@ -162,6 +195,37 @@ export function buildWrappedPrompt({
   return lines.join('\n');
 }
 
+function extractBalancedJsonObject(str, openBraceIdx) {
+  if (typeof str !== 'string' || str[openBraceIdx] !== '{') return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = openBraceIdx; i < str.length; i++) {
+    const ch = str[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return { raw: str.slice(openBraceIdx, i + 1), endIdx: i + 1 };
+      }
+    }
+  }
+  return null;
+}
+
 export function extractInlineResultJson(text, doneMarker = '<<TASK_DONE>>') {
   if (typeof text !== 'string' || !text.trim()) return null;
   const marker = typeof doneMarker === 'string' ? doneMarker.trim() : '';
@@ -174,6 +238,7 @@ export function extractInlineResultJson(text, doneMarker = '<<TASK_DONE>>') {
   }
   regions.push(text);
 
+  // Pass 1 (highest priority): fenced ```json / ``` blocks across regions.
   for (const region of regions) {
     const candidates = [];
     const fenceRe = /(`{3,})(?:json|jsonc)?[ \t]*\r?\n([\s\S]*?)\r?\n?[ \t]*\1/gi;
@@ -198,6 +263,30 @@ export function extractInlineResultJson(text, doneMarker = '<<TASK_DONE>>') {
           return parsed;
         }
       } catch (_) { /* continue searching earlier blocks */ }
+    }
+  }
+
+  // Pass 2 (fallback): bare `JSON{...}` / `json\n{...}` (case-insensitive)
+  // immediately before doneMarker or at the end of the reply.
+  for (const region of regions) {
+    const trimmed = region.trimEnd();
+    if (!trimmed) continue;
+    const barePrefixRe = /(?:^|[^a-zA-Z0-9_])json[ \t\r\n]*(?=\{)/gi;
+    const bracePositions = [];
+    let bm;
+    while ((bm = barePrefixRe.exec(trimmed)) !== null) {
+      bracePositions.push(bm.index + bm[0].length);
+    }
+    for (let i = bracePositions.length - 1; i >= 0; i--) {
+      const extracted = extractBalancedJsonObject(trimmed, bracePositions[i]);
+      if (!extracted) continue;
+      if (trimmed.slice(extracted.endIdx).trim() !== '') continue;
+      try {
+        const parsed = JSON.parse(extracted.raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed;
+        }
+      } catch (_) { /* never throw; continue checking earlier candidate */ }
     }
   }
   return null;
@@ -304,6 +393,7 @@ export class TaskStore {
               projectDir: typeof w.projectDir === 'string' && w.projectDir.trim() ? w.projectDir.trim() : null,
               connector: typeof w.connector === 'string' && w.connector.trim() ? w.connector.trim() : null,
               codingTask: typeof w.codingTask === 'boolean' ? w.codingTask : false,
+              readOnly: typeof w.readOnly === 'boolean' ? w.readOnly : false,
               branch: typeof w.branch === 'string' ? w.branch : null,
               managedWorktreeId: typeof w.managedWorktreeId === 'string' ? w.managedWorktreeId : null,
               createdAt: Number(w.createdAt) || Date.now(),
@@ -339,6 +429,7 @@ export class TaskStore {
               connector: typeof t.connector === 'string' && t.connector.trim() ? t.connector.trim() : null,
               connectorMode: typeof t.connectorMode === 'string' && t.connectorMode.trim() ? t.connectorMode.trim() : 'builtin',
               codingTask: typeof t.codingTask === 'boolean' ? t.codingTask : false,
+              readOnly: typeof t.readOnly === 'boolean' ? t.readOnly : false,
               branch: typeof t.branch === 'string' ? t.branch : null,
               managedWorktreeId: typeof t.managedWorktreeId === 'string' ? t.managedWorktreeId : null,
               attachments: Array.isArray(t.attachments) ? t.attachments : [],
@@ -530,6 +621,46 @@ export class TaskStore {
       }
     }
     return active ? active.worktree.trim() : null;
+  }
+
+  getBlockingReadOnlyTask(scopePath = null) {
+    const normalize = (p) => {
+      if (typeof p !== 'string' || !p.trim()) return '';
+      let r = path.resolve(p.trim());
+      try {
+        if (fs.existsSync(r)) r = fs.realpathSync(r);
+      } catch (_) { /* keep resolved path */ }
+      return process.platform === 'win32' ? r.toLowerCase() : r;
+    };
+    const overlaps = (a, b) => {
+      const na = normalize(a);
+      const nb = normalize(b);
+      if (!na || !nb) return false;
+      const rel1 = path.relative(na, nb);
+      if (rel1 === '' || (!rel1.startsWith('..') && !path.isAbsolute(rel1))) return true;
+      const rel2 = path.relative(nb, na);
+      return rel2 === '' || (!rel2.startsWith('..') && !path.isAbsolute(rel2));
+    };
+
+    for (const t of this.tasks.values()) {
+      if (!t || t.status !== 'running' || t.readOnly !== true) continue;
+      const mode = typeof t.connectorMode === 'string' && t.connectorMode.trim()
+        ? t.connectorMode.trim().toLowerCase()
+        : 'builtin';
+      const taskScope = (typeof t.worktree === 'string' && t.worktree.trim())
+        ? t.worktree.trim()
+        : ((typeof t.projectDir === 'string' && t.projectDir.trim()) ? t.projectDir.trim() : '');
+      if (taskScope) {
+        if (scopePath) {
+          if (overlaps(scopePath, taskScope)) return t;
+        } else if (mode !== 'none') {
+          return t;
+        }
+      } else if (mode !== 'none' && mode !== 'external') {
+        return t;
+      }
+    }
+    return null;
   }
 
   // -------------------------------------------------------------------------
@@ -751,6 +882,7 @@ export class TaskStore {
     createWorktree,
     connector,
     codingTask,
+    readOnly,
     branch,
     managedWorktreeId,
     doneMarker,
@@ -794,6 +926,15 @@ export class TaskStore {
     const workerCodingFlag = explicitCodingTask !== undefined
       ? explicitCodingTask
       : Boolean(worker && worker.codingTask);
+    const explicitReadOnly = typeof readOnly === 'boolean' ? readOnly : undefined;
+    const resolvedReadOnly = explicitReadOnly !== undefined
+      ? explicitReadOnly
+      : Boolean(worker && worker.readOnly);
+    if (resolvedReadOnly && createWorktree === true) {
+      const err = new Error('readOnly: true cannot be combined with createWorktree: true (creating a git worktree writes to .git and disk)');
+      err.code = 'READ_ONLY_CONFLICT';
+      throw err;
+    }
     const resolvedBranch = branch !== undefined
       ? (typeof branch === 'string' && branch.trim() ? branch.trim() : null)
       : (worker ? worker.branch : null);
@@ -813,6 +954,7 @@ export class TaskStore {
         projectDir: resolvedProjectDir,
         connector: resolvedConnector,
         codingTask: Boolean(explicitCodingTask),
+        readOnly: resolvedReadOnly,
         branch: resolvedBranch,
         managedWorktreeId: resolvedManagedWtId,
         createdAt: now,
@@ -830,6 +972,7 @@ export class TaskStore {
       if (normalizedProjectDirInput !== undefined) worker.projectDir = resolvedProjectDir;
       if (normalizedConnectorInput !== undefined) worker.connector = resolvedConnector;
       if (explicitCodingTask !== undefined) worker.codingTask = explicitCodingTask;
+      if (explicitReadOnly !== undefined) worker.readOnly = explicitReadOnly;
       if (branch !== undefined) worker.branch = resolvedBranch;
       if (managedWorktreeId !== undefined) worker.managedWorktreeId = resolvedManagedWtId;
       worker.lastTaskId = taskId;
@@ -913,6 +1056,7 @@ export class TaskStore {
       promptPrefix: effectivePromptPrefix,
       requireResultFile: requireResultFile === true,
       externalCodingContract: useExternalCodingContract,
+      readOnly: resolvedReadOnly,
     });
 
     const task = {
@@ -935,6 +1079,7 @@ export class TaskStore {
       connector: resolvedConnector,
       connectorMode: resolvedConnectorMode,
       codingTask: isCodingTask,
+      readOnly: resolvedReadOnly,
       branch: resolvedBranch,
       managedWorktreeId: resolvedManagedWtId,
       attachments: Array.isArray(attachments) ? attachments : [],

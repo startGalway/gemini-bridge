@@ -1,4 +1,4 @@
-// Gemini Bridge - Zero-dependency Standard MCP OAuth 2.0 Server (v0.5.1).
+// Gemini Bridge - Zero-dependency Standard MCP OAuth 2.0 Server (v0.5.2).
 // Implements RFC 9728 (Protected Resource Metadata), RFC 8414 (Authorization Server Metadata),
 // RFC 7591 (Dynamic Client Registration), and OAuth 2.0 Authorization Code + PKCE (S256/plain)
 // + Refresh Token flow with atomic persistence in <GB_STATE_DIR>/oauth.json.

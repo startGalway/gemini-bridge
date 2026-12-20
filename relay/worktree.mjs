@@ -1,4 +1,4 @@
-// Relay-native Git Worktree Lifecycle Manager for Gemini Bridge (v0.5.1).
+// Relay-native Git Worktree Lifecycle Manager for Gemini Bridge (v0.5.2).
 // Uses zero-dependency child_process.execFile('git', ...) (no shell interpolation)
 // with canonical realpath validation so worktree paths and branch names remain safe.
 

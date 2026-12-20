@@ -185,10 +185,10 @@ try {
   // =========================================================================
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension', 'manifest.json'), 'utf8'));
   check(
-    manifest.version === '0.5.1' &&
+    manifest.version === '0.5.2' &&
     Array.isArray(manifest.host_permissions) &&
     manifest.host_permissions.includes('http://127.0.0.1/*'),
-    'extension/manifest.json is v0.5.1 with http://127.0.0.1/* host_permission',
+    'extension/manifest.json is v0.5.2 with http://127.0.0.1/* host_permission',
     { version: manifest.version, host_permissions: manifest.host_permissions },
   );
 
@@ -237,9 +237,9 @@ try {
     liveRelayReport &&
     liveRelayReport.ok === true &&
     liveRelayReport.relayRunning === true &&
-    liveRelayReport.relayVersion === '0.5.1' &&
+    liveRelayReport.relayVersion === '0.5.2' &&
     liveRelayReport.extensionDefaultsWritten === false,
-    'setup.mjs recognizes live Gemini Bridge v0.5.1 relay and honors --no-write-ext-defaults',
+    'setup.mjs recognizes live Gemini Bridge v0.5.2 relay and honors --no-write-ext-defaults',
     liveRelayReport || liveRelayRun.stderr,
   );
 
@@ -520,8 +520,8 @@ try {
     initResp.result &&
     initResp.result.serverInfo &&
     initResp.result.serverInfo.name === 'gemini-bridge-worker' &&
-    initResp.result.serverInfo.version === '0.5.1',
-    'MCP server initialize reports v0.5.1',
+    initResp.result.serverInfo.version === '0.5.2',
+    'MCP server initialize reports v0.5.2',
     initResp.result && initResp.result.serverInfo,
   );
   mcp.notify('notifications/initialized');

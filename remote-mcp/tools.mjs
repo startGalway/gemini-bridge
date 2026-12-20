@@ -126,16 +126,99 @@ function resolveDefaultWorkspaceFromState(parsed, fallbackWorkspaceDir) {
   };
 }
 
+function normalizePathForCompare(p) {
+  if (typeof p !== 'string' || !p.trim()) return '';
+  let resolved = path.resolve(p.trim());
+  try {
+    if (fs.existsSync(resolved)) {
+      resolved = fs.realpathSync(resolved);
+    }
+  } catch (_) { /* keep path.resolve result */ }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isSameOrNestedPath(basePath, candidatePath) {
+  if (!basePath || !candidatePath) return false;
+  const rel = path.relative(basePath, candidatePath);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function pathsOverlap(pathA, pathB) {
+  const a = normalizePathForCompare(pathA);
+  const b = normalizePathForCompare(pathB);
+  if (!a || !b) return false;
+  return isSameOrNestedPath(a, b) || isSameOrNestedPath(b, a);
+}
+
+function findBlockingReadOnlyTask(parsed, workspaceRoot = null) {
+  if (!parsed || !parsed.tasks) return null;
+  const tasksList = Array.isArray(parsed.tasks)
+    ? parsed.tasks
+    : (typeof parsed.tasks === 'object' ? Object.values(parsed.tasks) : []);
+
+  for (const t of tasksList) {
+    if (!t || t.status !== 'running' || t.readOnly !== true) continue;
+    const connectorMode = typeof t.connectorMode === 'string' && t.connectorMode.trim()
+      ? t.connectorMode.trim().toLowerCase()
+      : 'builtin';
+    const taskScope = (typeof t.worktree === 'string' && t.worktree.trim())
+      ? t.worktree.trim()
+      : ((typeof t.projectDir === 'string' && t.projectDir.trim()) ? t.projectDir.trim() : '');
+    if (taskScope) {
+      if (workspaceRoot) {
+        if (pathsOverlap(workspaceRoot, taskScope)) return t;
+      } else if (connectorMode !== 'none') {
+        return t;
+      }
+    } else if (connectorMode !== 'none' && connectorMode !== 'external') {
+      return t;
+    }
+  }
+  return null;
+}
+
 /**
- * Reads Read-Only safety mode from <stateDir>/state.json settings.remoteMcpReadOnly
- * (also respects process.env.GB_REMOTE_READONLY === '1' if set).
+ * Resolves effective Read-Only mode and optional blocking running task from
+ * forceReadOnly / GB_REMOTE_READONLY / settings.remoteMcpReadOnly / active running readOnly tasks.
  */
-export function resolveReadOnlyMode({ stateDir, forceReadOnly = false } = {}) {
+export function resolveReadOnlyState({
+  stateDir,
+  forceReadOnly = false,
+  workspaceRoot = null,
+  includeActiveTasks = true,
+} = {}) {
   if (forceReadOnly || process.env.GB_REMOTE_READONLY === '1') {
-    return true;
+    return { readOnly: true, globalReadOnly: true, blockingTaskId: null };
   }
   const parsed = readBridgeStateBestEffort(stateDir);
-  return Boolean(parsed && parsed.settings && parsed.settings.remoteMcpReadOnly === true);
+  if (parsed && parsed.settings && parsed.settings.remoteMcpReadOnly === true) {
+    return { readOnly: true, globalReadOnly: true, blockingTaskId: null };
+  }
+  if (includeActiveTasks) {
+    const blockingTask = findBlockingReadOnlyTask(parsed, workspaceRoot);
+    if (blockingTask) {
+      return {
+        readOnly: true,
+        globalReadOnly: false,
+        blockingTaskId: typeof blockingTask.taskId === 'string' ? blockingTask.taskId : null,
+      };
+    }
+  }
+  return { readOnly: false, globalReadOnly: false, blockingTaskId: null };
+}
+
+/**
+ * Reads Read-Only safety mode from <stateDir>/state.json settings.remoteMcpReadOnly,
+ * process.env.GB_REMOTE_READONLY === '1', or any running task with readOnly: true
+ * covering workspaceRoot (or any scope if workspaceRoot is omitted).
+ */
+export function resolveReadOnlyMode({
+  stateDir,
+  forceReadOnly = false,
+  workspaceRoot = null,
+  includeActiveTasks = true,
+} = {}) {
+  return resolveReadOnlyState({ stateDir, forceReadOnly, workspaceRoot, includeActiveTasks }).readOnly;
 }
 
 /**
@@ -1120,7 +1203,11 @@ export async function toolListProjects(_rootDir, _args = {}, ctx = {}) {
   const stateDir = ctx && ctx.stateDir;
   const fallbackWorkspaceDir = ctx && ctx.fallbackWorkspaceDir;
   const ws = resolveActiveWorkspace({ stateDir, fallbackWorkspaceDir });
-  const readOnly = resolveReadOnlyMode({ stateDir, forceReadOnly: Boolean(ctx && ctx.forceReadOnly) });
+  const readOnly = resolveReadOnlyMode({
+    stateDir,
+    forceReadOnly: Boolean(ctx && ctx.forceReadOnly),
+    workspaceRoot: ws.root,
+  });
   const rawProjects = readWorkspaceProjects(stateDir);
 
   const projects = await Promise.all(
@@ -1355,7 +1442,12 @@ export async function executeWorkspaceTool(name, args, { stateDir, fallbackWorks
   const auditId = crypto.randomBytes(6).toString('hex');
   const safeArgs = (args && typeof args === 'object' && !Array.isArray(args)) ? args : {};
   const argsSummary = summarizeToolArgs(name, safeArgs);
-  const readOnly = resolveReadOnlyMode({ stateDir, forceReadOnly });
+  const globalReadOnlyState = resolveReadOnlyState({
+    stateDir,
+    forceReadOnly,
+    includeActiveTasks: false,
+  });
+  let readOnly = globalReadOnlyState.readOnly;
   const baseWs = resolveActiveWorkspace({ stateDir, fallbackWorkspaceDir });
 
   let ws = { ...baseWs, projectName: null };
@@ -1385,7 +1477,7 @@ export async function executeWorkspaceTool(name, args, { stateDir, fallbackWorks
       throw Object.assign(new Error(`Unknown tool: ${name}`), { rpcCode: -32602, toolCode: 'UNKNOWN_TOOL' });
     }
 
-    if (readOnly && MUTATING_TOOLS.has(name)) {
+    if (globalReadOnlyState.readOnly && MUTATING_TOOLS.has(name)) {
       // Preserve requested project name in audit entry if provided and no worktree lock
       if (!baseWs.activeWorktree && typeof safeArgs.project === 'string' && safeArgs.project.trim()) {
         ws = { ...baseWs, projectName: safeArgs.project.trim() };
@@ -1399,6 +1491,20 @@ export async function executeWorkspaceTool(name, args, { stateDir, fallbackWorks
         fallbackWorkspaceDir,
         project: safeArgs.project,
       });
+    }
+
+    const effectiveReadOnlyState = resolveReadOnlyState({
+      stateDir,
+      forceReadOnly,
+      workspaceRoot: ws.root,
+    });
+    readOnly = effectiveReadOnlyState.readOnly;
+
+    if (readOnly && MUTATING_TOOLS.has(name)) {
+      const msg = effectiveReadOnlyState.blockingTaskId
+        ? `Workspace MCP 当前处于只读安全模式（Read-Only，运行中任务 ${effectiveReadOnlyState.blockingTaskId} 已启用 readOnly），写文件与执行命令已禁用`
+        : READ_ONLY_ERROR_MESSAGE;
+      throw makeToolError('READ_ONLY_MODE', msg);
     }
 
     const result = await handler(ws.root, safeArgs, {

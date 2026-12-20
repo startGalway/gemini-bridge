@@ -444,10 +444,10 @@ try {
   const proxiedHealth = await (await fetch(REMOTE_BASE + '/health', { headers: tunnelHeaders })).json();
   check(
     directHealth.ok === true &&
-    directHealth.version === '0.5.1' &&
+    directHealth.version === '0.5.2' &&
     samePath(directHealth.activeWorkspace, WORKSPACE_DIR) &&
     proxiedHealth.ok === true &&
-    proxiedHealth.version === '0.5.1' &&
+    proxiedHealth.version === '0.5.2' &&
     proxiedHealth.activeWorkspace === undefined &&
     proxiedHealth.activeWorktree === undefined,
     'Direct loopback GET /health includes activeWorkspace while unauthenticated proxied GET /health omits host paths',
@@ -1280,7 +1280,7 @@ try {
   const sixProviders = ['gemini', 'chatgpt', 'claude', 'deepseek', 'kimi', 'grok'];
   const sixDomains = ['gemini.google.com', 'chatgpt.com', 'claude.ai', 'chat.deepseek.com', 'kimi', 'grok.com'];
   check(
-    manifestJson.version === '0.5.1' &&
+    manifestJson.version === '0.5.2' &&
     sixDomains.every((d) => manifestStr.includes(d)) &&
     sixProviders.every((p) => combinedExtSource.includes(p)),
     'extension/manifest.json & extension scripts cover all 6 providers (gemini, chatgpt, claude, deepseek, kimi, grok)',
@@ -1298,10 +1298,10 @@ try {
   // 4e. Web Console v0.5.1, Worktrees, /v1 Gateway, Bilingual EN/zh-CN i18n & Pluggable MCP UI check
   const uiHtml = await (await fetch(RELAY_BASE + '/')).text();
   check(
-    uiHtml.includes('v0.5.1') &&
+    uiHtml.includes('v0.5.2') &&
     uiHtml.includes('/worktrees') &&
     uiHtml.includes('/v1'),
-    'Web Console (GET /) renders v0.5.1 with Worktrees manager and /v1 Gateway quick-connect UI',
+    'Web Console (GET /) renders v0.5.2 with Worktrees manager and /v1 Gateway quick-connect UI',
   );
 
   check(
@@ -1581,7 +1581,7 @@ try {
   check(
     pkgJson &&
     pkgJson.name === 'gemini-bridge' &&
-    pkgJson.version === '0.5.1' &&
+    pkgJson.version === '0.5.2' &&
     Object.keys(pkgJson.dependencies || {}).length === 0 &&
     pkgJson.bin &&
     pkgJson.bin['gemini-bridge'] &&
@@ -1590,7 +1590,7 @@ try {
     ciText.includes('ubuntu-latest') &&
     ciText.includes('macos-latest') &&
     ciText.includes('windows-latest'),
-    'package.json (v0.5.1, zero dependencies, bin, 6-suite npm test) and .github/workflows/ci.yml (3-OS matrix) are valid',
+    'package.json (v0.5.2, zero dependencies, bin, 9-suite npm test) and .github/workflows/ci.yml (3-OS matrix) are valid',
     { hasPkg: Boolean(pkgJson), hasCi: Boolean(ciText) },
   );
 

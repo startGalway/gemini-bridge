@@ -2,13 +2,65 @@
 // Gemini Bridge - CLI client for local agents / humans.
 // Talks only to the local relay over HTTP on 127.0.0.1.
 
+import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DEFAULT_RELAY_DEFAULTS_FILE = path.resolve(__dirname, '..', 'extension', 'relay-defaults.json');
+const DEFAULT_RELAY_URL = 'http://127.0.0.1:8765';
 
 const SUPPORTED_PROVIDERS = ['gemini', 'chatgpt', 'claude', 'deepseek', 'kimi', 'grok'];
 const SUPPORTED_MODES = ['default', 'deep_research', 'canvas', 'web_search'];
 
-const HELP = `Gemini Bridge CLI (v0.5.1)
+export function discoverRelayUrl({
+  explicitRelay = '',
+  env = process.env,
+  defaultsFile = DEFAULT_RELAY_DEFAULTS_FILE,
+} = {}) {
+  const explicit = String(explicitRelay || '').trim();
+  if (explicit) return explicit.replace(/\/+$/, '');
+
+  const envRelay = env && env.GB_RELAY ? String(env.GB_RELAY).trim() : '';
+  if (envRelay) return envRelay.replace(/\/+$/, '');
+
+  const envPortRaw = env && env.GB_PORT ? String(env.GB_PORT).trim() : '';
+  if (envPortRaw) {
+    const envPort = Number(envPortRaw);
+    if (Number.isInteger(envPort) && envPort >= 1 && envPort <= 65535) {
+      return 'http://127.0.0.1:' + envPort;
+    }
+    return 'http://127.0.0.1:' + envPortRaw;
+  }
+
+  try {
+    if (defaultsFile && fs.existsSync(defaultsFile)) {
+      const raw = fs.readFileSync(defaultsFile, 'utf8').trim();
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.relayUrl === 'string' && parsed.relayUrl.trim()) {
+          const u = new URL(parsed.relayUrl.trim());
+          const isLoopback = u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]';
+          const isSupportedProto = u.protocol === 'ws:' || u.protocol === 'wss:' || u.protocol === 'http:' || u.protocol === 'https:';
+          if (isLoopback && isSupportedProto) {
+            const port = Number(u.port);
+            if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+              return 'http://127.0.0.1:' + port;
+            }
+          }
+        }
+      }
+    }
+  } catch (_) {
+    // Ignore unreadable or malformed relay-defaults.json and fall back to default
+  }
+
+  return DEFAULT_RELAY_URL;
+}
+
+const HELP = `Gemini Bridge CLI (v0.5.2)
 
 用法:
   node agent/ask.mjs "你的问题" [选项]
@@ -34,7 +86,7 @@ const HELP = `Gemini Bridge CLI (v0.5.1)
   --debug             在 JSON 输出中附带 DOM 轮询快照
   --click-permission <always|allow|once|deny>   点击权限询问弹窗里的对应按钮（需配合 --yes）
   --yes               确认执行 --click-permission
-  --relay <url>       中继地址（默认 http://127.0.0.1:8765，或环境变量 GB_RELAY / GB_PORT）
+  --relay <url>       中继地址（默认读取 extension/relay-defaults.json，回退 http://127.0.0.1:8765；或环境变量 GB_RELAY / GB_PORT）
   --token <token>     中继访问令牌（中继设置了 GB_TOKEN 时使用，或环境变量 GB_TOKEN）
   --submit            异步提交任务到 POST /tasks（加 --wait 或 --stream 等待完成）
   --task <taskId>     查询指定异步任务的状态与输出（GET /tasks/:id；加 --wait 或 --stream 等待完成）
@@ -131,7 +183,7 @@ function parseArgs(argv) {
     branch: undefined,
     doneMarker: undefined,
     prefix: undefined,
-    relay: process.env.GB_RELAY || ('http://127.0.0.1:' + (process.env.GB_PORT || 8765)),
+    relay: '',
     token: process.env.GB_TOKEN || '',
     help: false,
   };
@@ -196,6 +248,7 @@ function parseArgs(argv) {
     else if (a.startsWith('--')) fail('未知参数: ' + a + '\n\n' + HELP);
     else positional.push(a);
   }
+  opts.relay = discoverRelayUrl({ explicitRelay: opts.relay });
   return { opts, positional };
 }
 
@@ -622,4 +675,14 @@ async function main() {
   process.stdout.write(String(data.data.text) + '\n');
 }
 
-main().catch((e) => { fail('未预期的错误: ' + String((e && e.stack) || e), 1); });
+const isDirectRun = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(__filename);
+  } catch (_) {
+    return path.resolve(process.argv[1]) === __filename;
+  }
+})();
+if (isDirectRun) {
+  main().catch((e) => { fail('未预期的错误: ' + String((e && e.stack) || e), 1); });
+}

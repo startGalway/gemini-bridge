@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Gemini Bridge - Zero-dependency Streamable HTTP Workspace MCP Server (v0.5.1).
+// Gemini Bridge - Zero-dependency Streamable HTTP Workspace MCP Server (v0.5.2).
 // Allows Gemini Web and ChatGPT Web (via Custom MCP Connector + HTTPS tunnel)
 // to safely read/edit files and run commands inside the local workspace,
 // registered multi-project inventory, or dynamically locked active task git worktree,
@@ -21,7 +21,7 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(__dirname, '..');
-export const VERSION = '0.5.1';
+export const VERSION = '0.5.2';
 export const PROTOCOL_VERSION = '2024-11-05';
 export const SERVER_INFO = {
   name: 'gemini-bridge-workspace-mcp',
@@ -396,7 +396,7 @@ export function createRemoteMcpServer(options = {}) {
         return;
       }
       const ws = resolveActiveWorkspace({ stateDir, fallbackWorkspaceDir });
-      const readOnly = resolveReadOnlyMode({ stateDir, forceReadOnly });
+      const readOnly = resolveReadOnlyMode({ stateDir, forceReadOnly, workspaceRoot: ws.root });
       const authed = isAuthorized(req, urlObj, 'standard', '');
       const scrubHostPaths = !authed && isProxiedOrRemoteRequest(req);
       const healthBody = {
@@ -609,7 +609,7 @@ export function createRemoteMcpServer(options = {}) {
           handle.port = actualPort;
           const baseUrl = `http://${host}:${actualPort}`;
           const ws = resolveActiveWorkspace({ stateDir, fallbackWorkspaceDir });
-          const readOnly = resolveReadOnlyMode({ stateDir, forceReadOnly });
+          const readOnly = resolveReadOnlyMode({ stateDir, forceReadOnly, workspaceRoot: ws.root });
           resolve({
             host,
             port: actualPort,

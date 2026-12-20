@@ -1,7 +1,7 @@
-# Gemini Bridge (v0.5.1) — 把 Gemini / ChatGPT / Claude / DeepSeek / Kimi / Grok 网页端挂载为异步 Subagent 与本地 `/v1` AI 网关
+# Gemini Bridge (v0.5.2) — 把 Gemini / ChatGPT / Claude / DeepSeek / Kimi / Grok 网页端挂载为异步 Subagent 与本地 `/v1` AI 网关
 
 <p align="left">
-  <img src="https://img.shields.io/badge/version-v0.5.1-2ea44f?style=for-the-badge" alt="Version v0.5.1" />
+  <img src="https://img.shields.io/badge/version-v0.5.2-2ea44f?style=for-the-badge" alt="Version v0.5.2" />
   <img src="https://img.shields.io/badge/Node.js-%3E%3D18-339933?style=for-the-badge&logo=node.js&logoColor=white" alt="Node.js >= 18" />
   <img src="https://img.shields.io/badge/Dependencies-Zero-00bcd4?style=for-the-badge" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/MCP-Stdio%20%2B%20Streamable%20HTTP-7c3aed?style=for-the-badge" alt="MCP Server" />
@@ -16,7 +16,23 @@
 
 [English](README.md) | **简体中文**
 
-**Gemini Bridge（`v0.5.1`）** 是一个零外部 npm 依赖、**100% 自闭环**的本地桥接与编排层：它把你浏览器中真实登录的 **Gemini**、**ChatGPT**、**Claude**、**DeepSeek**、**Kimi** 与 **Grok** 网页会话封装为标准的 **Local Stdio MCP Server**、**OpenAI / Anthropic 兼容 `/v1` 本地网关**、**HTTP/CLI 接口**与**中英双语（`EN` / `中文`）本地 Web 管理控制台**，内置**专属托管 Worker 浏览器（`~/.gemini-bridge/browser-profile`，7×24 守护保活，零 CDP 标记）**与**多标签页真并发连接池（默认 `maxConcurrency = 3`，绝不劫持人类前台标签页，自动继承 Google `/u/<N>/` 多账号路径）**，并支持**可插拔网页→本地 MCP 双模式架构**（既可一键复用 **`@webcodex`** 等第三方外部连接器，也可使用**内置原生 Streamable HTTP Workspace MCP Server + OAuth 2.0 PKCE**）、**中继原生 Git Worktree 生命周期管理器**、**托管 Cloudflare 隧道**与**多模态本地文件上传**（图片、PDF、音视频、代码包等），全程**不提取任何 Cookie、不调用非公开网页私有 API**。
+**Gemini Bridge（`v0.5.2`）** 是一个零外部 npm 依赖、**100% 自闭环**的本地桥接与编排层：它把你浏览器中真实登录的 **Gemini**、**ChatGPT**、**Claude**、**DeepSeek**、**Kimi** 与 **Grok** 网页会话封装为标准的 **Local Stdio MCP Server**、**OpenAI / Anthropic 兼容 `/v1` 本地网关**、**HTTP/CLI 接口**与**中英双语（`EN` / `中文`）本地 Web 管理控制台**，内置**专属托管 Worker 浏览器（`~/.gemini-bridge/browser-profile`，7×24 守护保活，零 CDP 标记）**与**多标签页真并发连接池（默认 `maxConcurrency = 3`，绝不劫持人类前台标签页，自动继承 Google `/u/<N>/` 多账号路径）**，并支持**可插拔网页→本地 MCP 双模式架构**（既可一键复用 **`@webcodex`** 等第三方外部连接器，也可使用**内置原生 Streamable HTTP Workspace MCP Server + OAuth 2.0 PKCE**）、**中继原生 Git Worktree 生命周期管理器**、**托管 Cloudflare 隧道**与**多模态本地文件上传**（图片、PDF、音视频、代码包等），全程**不提取任何 Cookie、不调用非公开网页私有 API**。
+
+### v0.5.2 核心新特性
+
+1. **任务级 `readOnly: true` 端到端安全约束**：
+   - 在 `gemini_worker_submit`、`gemini_worker_followup`、`gemini_worker_status`、中继接口（`/ask`、`/tasks`、`/workers/:id/followup`）及 WebSocket 任务下发中新增布尔字段 `readOnly`（追问自动继承 `worker.readOnly`，可显式覆盖）。
+   - 同时传入 `readOnly: true` 与 `createWorktree: true` 会直接拒绝并返回 `READ_ONLY_CONFLICT`（中继 HTTP 400 / MCP 错误响应）；开启后统一生成严格只读版 `[Worker Execution Contract]`。
+   - **内置 Workspace MCP 硬阻断**：`remote-mcp/tools.mjs` 新增并发作用域感知锁，即使全局 `remoteMcpReadOnly` 为 `false`，只要对应工作区/目录存在运行中的 `readOnly: true` 任务，也会以 `READ_ONLY_MODE` 阻断 `write_file`、`edit_file` 与 `run_command`。
+   - **扩展 `autoAllow` 故障封闭（Fail-Closed）**：面向 `@webcodex` 等外部连接器时，`extension/content.js` 在 `readOnly: true` 下拒绝写入/修改/执行/模糊权限弹窗与 `deep_research_plan` 计划卡，仅放行明确只读工具，优先选择最小权限 `once` 而非 `always`，并将同组所有非 `deny` 兄弟按钮标记进 `autoAllowState.tried`，杜绝 `readOnlyCount` 归零后被常驻 watcher 误点 `Always allow`。
+2. **Gemini DOM 代码块围栏提取与裸 `JSON{...}` 回退解析**：
+   - 修复 `extension/content.js` 对 Gemini `<code-block>` / `.code-block` 及无标签代码头的转换逻辑，正确输出带缩进的 ```` ```lang ```` Markdown 围栏，避免代码头语言文本拼接成 `JSON{...}`。
+   - 在 `relay/task-store.mjs` 中保留 fenced ```` ```json ```` 优先解析的同时，新增括号配平回退解析器，安全提取 `doneMarker` 前或回复末尾的裸 `JSON{...}` / `json\n{...}` 对象。
+3. **中继端口自动发现、Linux `systemd --user` GUI 环境继承与安装引导优化**：
+   - `agent/ask.mjs` 与 `mcp/server.mjs` 在未显式设置 `--relay`、`GB_RELAY`、`GB_PORT` 时自动从 `extension/relay-defaults.json` 发现中继地址（显式参数与环境变量仍优先）。
+   - `scripts/daemon.mjs` 生成不带引号的 `WorkingDirectory=`（支持空格与 `%` 转义）及 `PassEnvironment=DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR WAYLAND_DISPLAY`，确保用户级服务干净继承 GUI 环境变量。
+   - `scripts/setup.mjs` 在检测到可达外部 MCP（如 `@webcodex`）时输出 `externalMcpRecommendation`，并在 Linux 缺失 `DISPLAY`/`WAYLAND_DISPLAY`/`XAUTHORITY` 启动浏览器时输出 `linuxDisplayHint`。
+   - 校准 `SKILL.md` §0 调度策略（补充快速本地只读检查例外），完整记录任务级 `readOnly: true`（内置硬阻断 vs 外部软约束）、端口自动发现与 Linux GUI 排障说明。
 
 ### v0.5.1 核心新特性
 
@@ -115,7 +131,7 @@
 gemini-bridge/
 ├── package.json              # 零依赖 ESM 包定义 ("dependencies": {}) 与 `gemini-bridge` CLI 入口
 ├── .github/workflows/ci.yml  # GitHub Actions 跨平台矩阵 CI（Ubuntu/macOS/Windows, Node 22, 零 npm install）
-├── extension/                # Chrome / Edge / Brave / Chromium Manifest V3 扩展 (v0.5.1)
+├── extension/                # Chrome / Edge / Brave / Chromium Manifest V3 扩展 (v0.5.2)
 │   ├── manifest.json         # 支持 6 大平台：Gemini / ChatGPT / Claude / DeepSeek / Kimi / Grok
 │   ├── relay-defaults.json   # setup.mjs 自动写入的中继端口发现配置
 │   ├── background.js         # 多标签并发 Worker 池（LRU 回收、/u/<N>/ 多账号继承、人类标签隔离与两阶段发射锁）
@@ -304,7 +320,7 @@ Gemini Bridge 提供**可插拔 / 混合网页→本地 MCP 架构**，可在**�
 运行 `npx gemini-bridge plugin install` 即可自动安装 `/gb`、`/gb-gemini`、`/gb-chatgpt`、`/gb-research` 快捷命令（以及 Claude Code 专用的 `haiku` 轻量转发器 `gb-worker`），并建议将以下规则贴入全局或项目 `AGENTS.md` / `GEMINI.md` / `CLAUDE.md`：
 
 ```markdown
-## Subagent 调度规则（gemini-bridge v0.5.1）
+## Subagent 调度规则（gemini-bridge v0.5.2）
 - 本地 Agent 默认作为调度器（Orchestrator）：负责需求拆解、派单给 `gemini-bridge-worker`、审查 `git diff` / `resultJson` / `citations` 并完成合入。
 - 遇到重执行任务（多文件编码、重构、补测试、Deep Research 深度调研、图片/PDF/音视频多模态分析），优先调用 `gemini_worker_submit`（改代码开启 `createWorktree: true`；深度调研开启 `mode: "deep_research"`）。
 - 事件驱动等待（严禁使用 `sleep` 或手动轮询循环！）：`gemini_worker_submit` 与 `gemini_worker_followup` 默认 `wait: true`，单次调用即可直接拿到最终结果；若需批量并发入队，传 `wait: false` 后再用 `gemini_worker_wait` 阻塞等待。

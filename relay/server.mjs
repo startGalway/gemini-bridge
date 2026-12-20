@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Gemini Bridge - local relay (v0.5.1).
+// Gemini Bridge - local relay (v0.5.2).
 //   - WebSocket endpoint for browser extensions:    ws://127.0.0.1:8765/ws
 //   - HTTP JSON API for local agents & Web Console: http://127.0.0.1:8765/ask | /probe | /status | /tasks | /worktrees
 //   - Local OpenAI & Anthropic Gateway:             http://127.0.0.1:8765/v1/models | /v1/chat/completions | /v1/messages
@@ -42,7 +42,7 @@ const UI_HTML_PATH = path.join(__dirname, 'ui.html');
 const REMOTE_MCP_SCRIPT = path.join(ROOT, 'remote-mcp', 'server.mjs');
 const REMOTE_TOKEN_FILE = path.join(STATE_DIR, 'remote-mcp.json');
 
-const VERSION = '0.5.1';
+const VERSION = '0.5.2';
 const HOST = process.env.GB_HOST || '127.0.0.1';
 const PORT = Number(process.env.GB_PORT || 8765);
 const TOKEN = process.env.GB_TOKEN || '';
@@ -1072,6 +1072,7 @@ function getRemoteMcpStatus() {
   const token = loadOrCreateRemoteToken();
   const workspaceDir = settings.workspaceDir || process.cwd();
   const activeWorktree = taskStore.getActiveWorktree();
+  const blockingReadOnlyTask = taskStore.getBlockingReadOnlyTask(activeWorktree || workspaceDir);
   const tunnel = tunnelManager.getStatus({
     mcpToken: token,
     tunnelToken: settings.tunnelToken,
@@ -1089,6 +1090,9 @@ function getRemoteMcpStatus() {
     workspaceDir,
     activeWorktree,
     readOnly: !!settings.remoteMcpReadOnly,
+    activeTaskReadOnly: !!blockingReadOnlyTask,
+    effectiveReadOnly: Boolean(settings.remoteMcpReadOnly || blockingReadOnlyTask),
+    blockingReadOnlyTaskId: blockingReadOnlyTask ? blockingReadOnlyTask.taskId : null,
     oauthSupported: true,
     oauthDiscoveryUrl: `${oauthBase}/.well-known/oauth-protected-resource`,
     cloudflaredCmd: settings.tunnelToken
@@ -2232,6 +2236,23 @@ async function submitAsyncTask(body, { forcedWorker = null, forceFollowup = fals
     };
   }
 
+  if (body.readOnly !== undefined && body.readOnly !== null && typeof body.readOnly !== 'boolean') {
+    return {
+      status: 400,
+      body: { ok: false, error: { code: 'INVALID_READ_ONLY', message: 'readOnly 必须是布尔值' } },
+    };
+  }
+
+  const effectiveReadOnly = typeof body.readOnly === 'boolean'
+    ? body.readOnly
+    : Boolean(existingWorker && existingWorker.readOnly);
+  if (effectiveReadOnly && body.createWorktree === true) {
+    return {
+      status: 400,
+      body: { ok: false, error: { code: 'READ_ONLY_CONFLICT', message: 'readOnly: true 不能与 createWorktree: true 同时使用（创建 git worktree 会写入 .git 和磁盘）' } },
+    };
+  }
+
   // Relay-native managed git worktree creation when createWorktree: true and worktree is not pre-supplied
   let resolvedWorktreeInput = forceFollowup ? undefined : body.worktree;
   let resolvedBranchInput = forceFollowup ? undefined : body.branch;
@@ -2302,6 +2323,7 @@ async function submitAsyncTask(body, { forcedWorker = null, forceFollowup = fals
     createWorktree: body.createWorktree === true,
     connector: body.connector,
     codingTask: typeof body.codingTask === 'boolean' ? body.codingTask : undefined,
+    readOnly: typeof body.readOnly === 'boolean' ? body.readOnly : undefined,
     branch: resolvedBranchInput,
     managedWorktreeId,
     doneMarker: body.doneMarker,
@@ -2329,6 +2351,7 @@ async function submitAsyncTask(body, { forcedWorker = null, forceFollowup = fals
     doneMarker: task.doneMarker,
     toolGapMs: body.toolGapMs != null ? Number(body.toolGapMs) : undefined,
     autoAllow: body.autoAllow !== false,
+    readOnly: Boolean(task.readOnly),
   };
 
   let taskCompletedOnce = false;
@@ -2410,6 +2433,7 @@ async function submitAsyncTask(body, { forcedWorker = null, forceFollowup = fals
         connector: task.connector,
         connectorMode: task.connectorMode,
         codingTask: task.codingTask,
+        readOnly: Boolean(task.readOnly),
         worktreeId: task.managedWorktreeId,
         branch: task.branch,
         attachments: task.attachments,
@@ -3132,6 +3156,15 @@ const server = http.createServer(async (req, res) => {
       }
       const attCheck = validateAttachments(body.attachments);
       if (!attCheck.ok) { sendJson(res, attCheck.status, { ok: false, error: attCheck.error }); return; }
+      if (body.readOnly !== undefined && body.readOnly !== null && typeof body.readOnly !== 'boolean') {
+        sendJson(res, 400, { ok: false, error: { code: 'INVALID_READ_ONLY', message: 'readOnly 必须是布尔值' } });
+        return;
+      }
+      const askReadOnly = body.readOnly === true;
+      if (askReadOnly && body.createWorktree === true) {
+        sendJson(res, 400, { ok: false, error: { code: 'READ_ONLY_CONFLICT', message: 'readOnly: true 不能与 createWorktree: true 同时使用（创建 git worktree 会写入 .git 和磁盘）' } });
+        return;
+      }
       const timeoutMs = clamp(Number(body.timeoutMs) || DEFAULT_TIMEOUT_MS, 5000, 600000);
       const newChat = body.newChat === true;
       const newTab = body.newTab === true;
@@ -3148,6 +3181,7 @@ const server = http.createServer(async (req, res) => {
         maxPoolTabs: settings.maxPoolTabs,
         debug: body.debug === true,
         autoAllow: body.autoAllow !== false,
+        readOnly: askReadOnly,
         stableMs: body.stableMs != null ? Number(body.stableMs) : undefined,
       };
       if (attCheck.items.length) payload.attachments = encodeAttachmentsForExt(attCheck.items);

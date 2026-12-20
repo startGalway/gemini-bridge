@@ -22,7 +22,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
 const EXT_DIR = path.join(ROOT, 'extension');
-const VERSION = '0.5.1';
+const VERSION = '0.5.2';
 
 const CANONICAL_RELAY_DEFAULTS = '{ "relayUrl": "ws://127.0.0.1:8765/ws" }\n';
 

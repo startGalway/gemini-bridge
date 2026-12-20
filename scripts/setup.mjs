@@ -23,7 +23,8 @@ import { fileURLToPath } from 'node:url';
 import { installDaemon } from './daemon.mjs';
 import { createBrowserManager, SUPPORTED_BROWSER_PREFERENCES } from '../relay/browser.mjs';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
 
 const DEFAULT_PORT = 8765;
@@ -246,6 +247,68 @@ function parseConnectorFlag(raw) {
   const clean = s === '@' ? '' : (s.startsWith('@') ? s : '@' + s);
   if (!clean) return null;
   return { workspaceMcpMode: 'external', externalConnector: clean };
+}
+
+export function buildExternalMcpRecommendation({
+  detectedExternalMcps = [],
+  workspaceMcpMode = 'builtin',
+  externalConnector = '',
+  connectorExplicit = false,
+} = {}) {
+  if (connectorExplicit) return null;
+  if (workspaceMcpMode !== 'builtin' || externalConnector) return null;
+  if (!Array.isArray(detectedExternalMcps) || detectedExternalMcps.length === 0) return null;
+  const preferred = detectedExternalMcps.find((n) => String(n).toLowerCase() === 'webcodex') || detectedExternalMcps[0];
+  const clean = String(preferred || '').trim().replace(/^@+/, '');
+  if (!clean) return null;
+  const connector = '@' + clean;
+  const command = 'node scripts/setup.mjs --connector ' + connector + ' --prefix-scope coding';
+  return {
+    recommendedConnector: connector,
+    workspaceMcpMode: 'external',
+    prefixScope: 'coding',
+    command,
+    message:
+      'Detected existing external MCP ' + connector +
+      (detectedExternalMcps.length > 1 ? ' (all: ' + detectedExternalMcps.map((n) => '@' + n).join(', ') + ')' : '') +
+      ' while current mode is "builtin". ' +
+      'To reuse ' + connector + ' for coding tasks without configuring built-in Workspace MCP (port 8766 + tunnel), run: ' +
+      command,
+  };
+}
+
+export function buildLinuxDisplayHint({
+  platform = process.platform,
+  env = process.env,
+  launchingBrowser = false,
+  workerBrowserResult = null,
+} = {}) {
+  if (platform !== 'linux') return null;
+  const display = env && env.DISPLAY ? String(env.DISPLAY).trim() : '';
+  const wayland = env && env.WAYLAND_DISPLAY ? String(env.WAYLAND_DISPLAY).trim() : '';
+  const xauthority = env && env.XAUTHORITY ? String(env.XAUTHORITY).trim() : '';
+  const missingDisplay = !display && !wayland;
+  const missingXauth = Boolean(display) && !xauthority;
+  const launchFailed = Boolean(
+    workerBrowserResult &&
+    (workerBrowserResult.ok === false || (workerBrowserResult.running === false && !workerBrowserResult.dryRun))
+  );
+
+  if (!launchingBrowser && !launchFailed) return null;
+
+  const missing = [];
+  if (missingDisplay) missing.push('DISPLAY/WAYLAND_DISPLAY');
+  if ((missingDisplay || launchFailed) && missingXauth) missing.push('XAUTHORITY');
+  if (missingDisplay && !missing.includes('XAUTHORITY') && !xauthority) missing.push('XAUTHORITY');
+  if (missing.length === 0) return null;
+
+  return (
+    'Linux GUI environment missing ' + missing.join(' and ') +
+    ' while launching the Dedicated Worker Browser. ' +
+    'Headless/SSH shells cannot open a visible browser window without a desktop display. ' +
+    'Export DISPLAY/XAUTHORITY from your active desktop session, or install the user daemon ' +
+    '(`node scripts/daemon.mjs install`) so systemd --user inherits GUI env via PassEnvironment.'
+  );
 }
 
 function detectExternalMcpNames(homeDir) {
@@ -523,7 +586,8 @@ async function main() {
   }
 
   let workerBrowserResult = null;
-  if (opts.launchBrowser || (opts.keepaliveBrowser && status)) {
+  const launchingBrowser = Boolean(opts.launchBrowser || (opts.keepaliveBrowser && status));
+  if (launchingBrowser) {
     const wbPayload = {
       ...(opts.browser ? { browser: opts.browser } : {}),
       minimized: opts.browserMinimized !== null ? opts.browserMinimized : true,
@@ -602,7 +666,7 @@ async function main() {
     if (installSkillFile(activeSkillSrc, skillDest)) skillInstalled.push(skillDest);
     cliHints.push(
       'claude mcp add gemini-bridge-worker' +
-      (chosenPort !== DEFAULT_PORT ? ' -e GB_RELAY=' + baseUrl : '') +
+      ' -e GB_RELAY=' + baseUrl +
       (opts.prefix ? ' -e GB_PROMPT_PREFIX=' + opts.prefix : '') +
       (relayToken ? ' -e GB_TOKEN=' + relayToken : '') +
       ' -- node "' + toForwardSlash(activeMcpEntry) + '"'
@@ -612,10 +676,28 @@ async function main() {
   // 4) Codex CLI hint
   const codexDir = path.join(home, '.codex');
   if (want('codex') && (opts.agent !== 'auto' || fs.existsSync(codexDir))) {
-    cliHints.push('codex mcp add gemini-bridge-worker -- node "' + toForwardSlash(activeMcpEntry) + '"');
+    cliHints.push(
+      'codex mcp add gemini-bridge-worker' +
+      ' --env GB_RELAY=' + baseUrl +
+      (opts.prefix ? ' --env GB_PROMPT_PREFIX=' + opts.prefix : '') +
+      (relayToken ? ' --env GB_TOKEN=' + relayToken : '') +
+      ' -- node "' + toForwardSlash(activeMcpEntry) + '"'
+    );
   }
 
   const detectedExternalMcps = detectExternalMcpNames(home);
+  const effectiveWorkspaceMcpMode = (status && status.workspaceMcpMode) || (connectorConfig && connectorConfig.workspaceMcpMode) || 'builtin';
+  const effectiveExternalConnector = (status && typeof status.externalConnector === 'string' ? status.externalConnector : '') || (connectorConfig && connectorConfig.externalConnector) || '';
+  const externalMcpRecommendation = buildExternalMcpRecommendation({
+    detectedExternalMcps,
+    workspaceMcpMode: effectiveWorkspaceMcpMode,
+    externalConnector: effectiveExternalConnector,
+    connectorExplicit: Boolean(connectorConfig),
+  });
+  const linuxDisplayHint = buildLinuxDisplayHint({
+    launchingBrowser,
+    workerBrowserResult,
+  });
   const webUiUrl = baseUrl + '/';
   const report = {
     ok: true,
@@ -624,10 +706,12 @@ async function main() {
     runtimeInstalled: shouldInstallRuntime,
     extensionDir: activeExtDir,
     workspaceDir: opts.workspace || null,
-    workspaceMcpMode: (status && status.workspaceMcpMode) || (connectorConfig && connectorConfig.workspaceMcpMode) || 'builtin',
-    externalConnector: (status && typeof status.externalConnector === 'string' ? status.externalConnector : '') || (connectorConfig && connectorConfig.externalConnector) || '',
+    workspaceMcpMode: effectiveWorkspaceMcpMode,
+    externalConnector: effectiveExternalConnector,
     prefixScope: (status && status.prefixScope) || opts.prefixScope || 'always',
     detectedExternalMcps,
+    externalMcpRecommendation,
+    linuxDisplayHint,
     port: chosenPort,
     portAutoSelected,
     tokenGenerated: !!opts.generateToken,
@@ -683,6 +767,12 @@ async function main() {
   if (detectedExternalMcps.length > 0) {
     process.stdout.write('External MCPs: ' + detectedExternalMcps.map((n) => '@' + n).join(', ') + '\n');
   }
+  if (externalMcpRecommendation) {
+    process.stdout.write('MCP Recommend: ' + externalMcpRecommendation.message + '\n');
+  }
+  if (linuxDisplayHint) {
+    process.stdout.write('Display Hint : ' + linuxDisplayHint + '\n');
+  }
   if (relayToken) {
     process.stdout.write('Relay Token  : configured' + (opts.generateToken ? ' (newly generated)' : '') + '\n');
   }
@@ -721,7 +811,17 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  process.stderr.write('[setup error] ' + String((err && err.message) || err) + '\n');
-  process.exit(1);
-});
+const isDirectRun = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(__filename);
+  } catch (_) {
+    return path.resolve(process.argv[1]) === __filename;
+  }
+})();
+if (isDirectRun) {
+  main().catch((err) => {
+    process.stderr.write('[setup error] ' + String((err && err.message) || err) + '\n');
+    process.exit(1);
+  });
+}

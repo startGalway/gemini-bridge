@@ -73,8 +73,15 @@ function getServicePaths(home, platform = process.platform) {
   };
 }
 
-function buildSystemdUnit({ nodePath, relayEntry, rootDir, port, prefix, workspace, token }) {
-  const envLines = ['Environment=' + systemdQuote('GB_PORT=' + port)];
+function systemdWorkingDirectory(val) {
+  return String(val || '').replace(/[\r\n]/g, '').replace(/%/g, '%%');
+}
+
+export function buildSystemdUnit({ nodePath, relayEntry, rootDir, port, prefix, workspace, token }) {
+  const envLines = [
+    'PassEnvironment=DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR WAYLAND_DISPLAY',
+    'Environment=' + systemdQuote('GB_PORT=' + port),
+  ];
   if (prefix) envLines.push('Environment=' + systemdQuote('GB_PROMPT_PREFIX=' + prefix));
   if (workspace) envLines.push('Environment=' + systemdQuote('GB_WORKSPACE_DIR=' + workspace));
   if (token) envLines.push('Environment=' + systemdQuote('GB_TOKEN=' + token));
@@ -86,7 +93,7 @@ function buildSystemdUnit({ nodePath, relayEntry, rootDir, port, prefix, workspa
     '',
     '[Service]',
     'Type=simple',
-    'WorkingDirectory=' + systemdQuote(rootDir),
+    'WorkingDirectory=' + systemdWorkingDirectory(rootDir),
     'ExecStart=' + systemdQuote(nodePath) + ' ' + systemdQuote(relayEntry),
     'Restart=on-failure',
     'RestartSec=3',

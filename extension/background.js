@@ -625,7 +625,7 @@ function getManifestVersion() {
       if (m && m.version) return m.version;
     }
   } catch (_) { /* ignore */ }
-  return '0.5.1';
+  return '0.5.2';
 }
 
 function connect() {
@@ -785,13 +785,20 @@ async function onCommand(msg) {
   const { id, cmd, payload } = msg;
   if (!id) return;
   try {
-    if (payload && payload.maxPoolTabs != null) {
-      updateMaxPoolTabs(payload.maxPoolTabs);
+    const rawPayload = (payload && typeof payload === 'object') ? payload : {};
+    const readOnly = typeof rawPayload.readOnly === 'boolean'
+      ? rawPayload.readOnly
+      : Boolean(msg.readOnly);
+    const cmdPayload = cmd === 'ask'
+      ? { ...rawPayload, readOnly }
+      : (readOnly ? { ...rawPayload, readOnly: true } : rawPayload);
+    if (cmdPayload.maxPoolTabs != null) {
+      updateMaxPoolTabs(cmdPayload.maxPoolTabs);
     }
     let data;
-    const forceNewTab = !!(payload && payload.newTab);
-    const chatUrl = (payload && typeof payload.chatUrl === 'string') ? payload.chatUrl.trim() : '';
-    const provider = normalizeProvider(payload && payload.provider, chatUrl);
+    const forceNewTab = !!cmdPayload.newTab;
+    const chatUrl = typeof cmdPayload.chatUrl === 'string' ? cmdPayload.chatUrl.trim() : '';
+    const provider = normalizeProvider(cmdPayload.provider, chatUrl);
 
     if (cmd === 'ping') {
       const availableProviders = await computeAvailableProviders();
@@ -811,17 +818,17 @@ async function onCommand(msg) {
       data = getPoolStatus();
     } else if (cmd === 'probe') {
       data = await runOnTab(
-        { id, cmd, payload: payload || {} },
+        { id, cmd, payload: cmdPayload },
         { provider, createIfMissing: true, readyTimeoutMs: 25000, forceNewTab, chatUrl },
       );
     } else if (cmd === 'ask') {
-      data = await executeConcurrentAsk({ id, payload: payload || {}, provider, chatUrl, forceNewTab });
+      data = await executeConcurrentAsk({ id, payload: cmdPayload, provider, chatUrl, forceNewTab });
     } else if (cmd === 'clickPermission') {
       // Explicit, user-confirmed click on a permission-prompt button in the current provider tab.
       // Never creates or switches tabs.
       data = await enqueueAux(() =>
         runOnTab(
-          { id, cmd, payload: payload || {} },
+          { id, cmd, payload: cmdPayload },
           { provider, createIfMissing: false, readyTimeoutMs: 25000, forceNewTab: false, chatUrl },
         ),
       );
@@ -1346,6 +1353,7 @@ async function waitForTabContentScript(
 async function executeConcurrentAsk({ id, payload, provider, chatUrl, forceNewTab }) {
   const cfg = PROVIDERS[provider] || PROVIDERS.gemini;
   const providerLabel = cfg.label || provider;
+  const readOnly = Boolean(payload && payload.readOnly);
   const workerId = (payload && typeof payload.workerId === 'string') ? payload.workerId.trim() : '';
   const newChat = Boolean(payload && payload.newChat === true);
   const isolateTab = (payload && typeof payload.isolateTab === 'boolean')
@@ -1391,6 +1399,7 @@ async function executeConcurrentAsk({ id, payload, provider, chatUrl, forceNewTa
 
     const askPayload = {
       ...(payload || {}),
+      readOnly,
       ...(allocated.freshTab ? { _freshTab: true } : {}),
     };
 
@@ -1417,14 +1426,25 @@ async function executeConcurrentAsk({ id, payload, provider, chatUrl, forceNewTa
       safetyTimer.unref();
     }
 
-    const askResponsePromise = Promise.resolve().then(() =>
-      chrome.tabs.sendMessage(allocated.tabId, {
-        type: 'gb-cmd',
-        id,
-        cmd: 'ask',
-        payload: askPayload,
-      }),
-    );
+    const sendAskMessage = () => chrome.tabs.sendMessage(allocated.tabId, {
+      type: 'gb-cmd',
+      id,
+      cmd: 'ask',
+      payload: askPayload,
+    });
+    const askResponsePromise = Promise.resolve().then(async () => {
+      try {
+        return await sendAskMessage();
+      } catch (sendErr) {
+        const msgText = String((sendErr && sendErr.message) || sendErr);
+        if (!/receiving end does not exist|could not establish connection/i.test(msgText)) {
+          throw sendErr;
+        }
+        await injectIntoProviderTab(allocated.tabId);
+        await sleep(200);
+        return await sendAskMessage();
+      }
+    });
     // Attach immediate handlers so gate releases if ask settles fast and V8 never sees an unhandled rejection.
     askResponsePromise.then(triggerGateRelease, triggerGateRelease);
 

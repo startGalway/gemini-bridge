@@ -1,7 +1,7 @@
-# Gemini Bridge (v0.5.1) — Mount Gemini, ChatGPT, Claude, DeepSeek, Kimi & Grok Web as Async Subagents & Local `/v1` Gateway
+# Gemini Bridge (v0.5.2) — Mount Gemini, ChatGPT, Claude, DeepSeek, Kimi & Grok Web as Async Subagents & Local `/v1` Gateway
 
 <p align="left">
-  <img src="https://img.shields.io/badge/version-v0.5.1-2ea44f?style=for-the-badge" alt="Version v0.5.1" />
+  <img src="https://img.shields.io/badge/version-v0.5.2-2ea44f?style=for-the-badge" alt="Version v0.5.2" />
   <img src="https://img.shields.io/badge/Node.js-%3E%3D18-339933?style=for-the-badge&logo=node.js&logoColor=white" alt="Node.js >= 18" />
   <img src="https://img.shields.io/badge/Dependencies-Zero-00bcd4?style=for-the-badge" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/MCP-Stdio%20%2B%20Streamable%20HTTP-7c3aed?style=for-the-badge" alt="MCP Server" />
@@ -16,7 +16,23 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-**Gemini Bridge (`v0.5.1`)** is a zero-dependency, **100% self-contained** local bridge and orchestration layer that turns your real logged-in **Gemini**, **ChatGPT**, **Claude**, **DeepSeek**, **Kimi**, and **Grok** browser sessions into autonomous async subagents and a local `/v1` AI gateway for coding agents and IDEs (Antigravity, Claude Code, Codex CLI, Cursor, Cline, Continue, Windsurf)—with **zero cookie extraction**, a **Dedicated Managed Worker Browser (`~/.gemini-bridge/browser-profile`, 24/7 keepalive, zero CDP flags)**, a **Multi-Tab Concurrent Worker Pool (`maxConcurrency = 3`, human-tab non-hijacking, `/u/<N>/` Google multi-account inheritance)**, **multimodal local file upload**, **relay-managed Git worktrees**, a **Pluggable Web-to-Local Workspace MCP Architecture** (reuse external connectors like **`@webcodex`** or use the **Built-in Streamable HTTP Workspace MCP Server with OAuth 2.0**), **Managed Cloudflare Tunnels**, and a **Bilingual (`EN` / `中文`) Local Web Management Console**.
+**Gemini Bridge (`v0.5.2`)** is a zero-dependency, **100% self-contained** local bridge and orchestration layer that turns your real logged-in **Gemini**, **ChatGPT**, **Claude**, **DeepSeek**, **Kimi**, and **Grok** browser sessions into autonomous async subagents and a local `/v1` AI gateway for coding agents and IDEs (Antigravity, Claude Code, Codex CLI, Cursor, Cline, Continue, Windsurf)—with **zero cookie extraction**, a **Dedicated Managed Worker Browser (`~/.gemini-bridge/browser-profile`, 24/7 keepalive, zero CDP flags)**, a **Multi-Tab Concurrent Worker Pool (`maxConcurrency = 3`, human-tab non-hijacking, `/u/<N>/` Google multi-account inheritance)**, **multimodal local file upload**, **relay-managed Git worktrees**, a **Pluggable Web-to-Local Workspace MCP Architecture** (reuse external connectors like **`@webcodex`** or use the **Built-in Streamable HTTP Workspace MCP Server with OAuth 2.0**), **Managed Cloudflare Tunnels**, and a **Bilingual (`EN` / `中文`) Local Web Management Console**.
+
+### What's New in v0.5.2
+
+1. **Task-Level `readOnly: true` End-to-End Enforcement**:
+   - Added optional boolean `readOnly` across `gemini_worker_submit`, `gemini_worker_followup`, `gemini_worker_status`, relay routes (`/ask`, `/tasks`, `/workers/:id/followup`), and WebSocket task dispatch (`readOnly` inherits across follow-ups unless overridden).
+   - Rejects `readOnly: true` + `createWorktree: true` with `READ_ONLY_CONFLICT` (HTTP 400 in relay, error payload in MCP) and emits a strict read-only `[Worker Execution Contract]`.
+   - **Hard enforcement on built-in Workspace MCP**: Concurrent scope-aware locking in `remote-mcp/tools.mjs` blocks `write_file`, `edit_file`, and `run_command` with `READ_ONLY_MODE` for any running `readOnly: true` task scope even when global `remoteMcpReadOnly` is `false`.
+   - **Fail-closed extension `autoAllow`**: For external connectors (e.g., `@webcodex`), `extension/content.js` refuses mutating/ambiguous tool prompts and `deep_research_plan` cards when `readOnly: true`, allows only strictly safe read-only tools, prefers least-privilege `once` over `always`, and marks all sibling non-`deny` buttons in `autoAllowState.tried` so the persistent watcher cannot auto-click `Always allow` after `readOnlyCount` drops to `0`.
+2. **Gemini DOM Code-Block Extraction & Bare `JSON{...}` Fallback Parser**:
+   - Fixed `extension/content.js` Gemini `<code-block>` / `.code-block` / unlabeled-header DOM conversion to emit proper fenced ```` ```lang ```` Markdown (with preserved indentation) instead of concatenating header text (`JSON{...}`).
+   - Added balanced-brace fallback extraction in `relay/task-store.mjs` for bare `JSON{...}` / `json\n{...}` immediately before `doneMarker` or at the end of a reply (while keeping fenced ```` ```json ```` blocks top priority).
+3. **Relay Port Auto-Discovery, Linux `systemd --user` GUI Inheritance & Setup UX**:
+   - `agent/ask.mjs` and `mcp/server.mjs` now auto-discover the active relay URL from `extension/relay-defaults.json` when `--relay`, `GB_RELAY`, and `GB_PORT` are unset (explicit flags/env still take precedence).
+   - `scripts/daemon.mjs` generates an unquoted `WorkingDirectory=` (handling spaces and `%` escaping) and `PassEnvironment=DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR WAYLAND_DISPLAY` for clean GUI inheritance in `systemd --user`.
+   - `scripts/setup.mjs` surfaces `externalMcpRecommendation` when a reachable external MCP (e.g. `@webcodex`) is detected and `linuxDisplayHint` when launching the worker browser without `DISPLAY`/`WAYLAND_DISPLAY`/`XAUTHORITY`.
+   - Calibrated `SKILL.md` §0 policy (practical fast local read-only lookup exception), documented per-task `readOnly: true` (built-in vs external guarantees), dynamic port discovery, and Linux GUI troubleshooting.
 
 ### What's New in v0.5.1
 
@@ -115,7 +131,7 @@ Built-in Streamable HTTP Workspace MCP (remote-mcp/server.mjs + oauth.mjs + tool
 gemini-bridge/
 ├── package.json              # Zero-dependency ESM package ("dependencies": {}) & `gemini-bridge` bin
 ├── .github/workflows/ci.yml  # Cross-OS GitHub Actions CI (Ubuntu/macOS/Windows, Node 22, zero npm install)
-├── extension/                # Chrome / Edge / Brave / Chromium Manifest V3 extension (v0.5.1)
+├── extension/                # Chrome / Edge / Brave / Chromium Manifest V3 extension (v0.5.2)
 │   ├── manifest.json         # 6 providers: Gemini, ChatGPT, Claude, DeepSeek, Kimi, Grok
 │   ├── relay-defaults.json   # Auto-discovered relay WebSocket URL written by setup.mjs
 │   ├── background.js         # Multi-tab worker pool (LRU, /u/<N>/ inheritance, human-tab isolation, two-stage lock)
@@ -304,7 +320,7 @@ If you want an out-of-the-box zero-dependency solution, Gemini Bridge ships its 
 Run `npx gemini-bridge plugin install` to install `/gb`, `/gb-gemini`, `/gb-chatgpt`, and `/gb-research` skills/commands (plus Claude Code's `haiku`-backed `gb-worker` context-saving subagent), and paste this rule into your `AGENTS.md` / `GEMINI.md` / `CLAUDE.md`:
 
 ```markdown
-## Subagent Delegation Rule (gemini-bridge v0.5.1)
+## Subagent Delegation Rule (gemini-bridge v0.5.2)
 - Act as the orchestrator: break down requirements, dispatch to `gemini-bridge-worker`, review `git diff` / `resultJson` / `citations`, and integrate.
 - For execution-heavy work (multi-file coding, refactoring, test generation, Deep Research, multimodal image/PDF/audio/video analysis), prefer calling `gemini_worker_submit` (`createWorktree: true` for code edits; `mode: "deep_research"` for deep web research).
 - Event-driven waiting (NEVER sleep or poll in a loop!): `gemini_worker_submit` and `gemini_worker_followup` default to `wait: true` and return the finished result in a single call. For parallel/batch queueing, pass `wait: false` and await completion with `gemini_worker_wait`.

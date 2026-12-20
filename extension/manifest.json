@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gemini Bridge",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "本地 Agent 桥：将已登录的 Gemini / ChatGPT / Claude / DeepSeek / Kimi / Grok 网页会话挂载为异步 Subagent / Worker（仅本机通信，不读取 Cookie）。",
   "minimum_chrome_version": "116",
   "permissions": ["tabs", "alarms", "storage", "scripting"],

@@ -592,6 +592,149 @@
 
   const DEEP_RESEARCH_CONTEXT_RE = /(research\s*plan|deep\s*research|edit\s*plan|modify\s*plan|研究方案|研究计划|研究計劃|深度研究|修改方案|编辑方案|編輯方案|修改计划|リサーチ計画|調査計画|計画を編集|리서치\s*계획|연구\s*계획|plan\s+de\s+investigación|plan\s+de\s+recherche|forschungsplan)/i;
 
+  // ---------------------------------------------------------------------------
+  // Strict fail-closed Read-Only permission policy (active when task.readOnly === true)
+  // ---------------------------------------------------------------------------
+  const READ_ONLY_SAFE_TOOLS = new Set([
+    'read_files',
+    'read_file',
+    'read_project_files',
+    'list_dir',
+    'search_files',
+    'search_project_texts',
+    'search_file_context',
+    'inspect_project_artifact',
+    'list_projects',
+    'read_session_discussion_summary',
+    'read_tool_manifest',
+    'get_runtime_status',
+    'list_jobs',
+    'observe_jobs',
+  ]);
+
+  const READ_ONLY_DENY_TOOLS = new Set([
+    'edit_project_files',
+    'write_file',
+    'edit_file',
+    'delete_file',
+    'run_shell',
+    'run_command',
+    'run_process',
+    'run_script',
+    'write_job_input',
+    'import_host_files',
+    'work_on_project',
+    'create_file',
+    'remove_file',
+    'move_file',
+    'rename_file',
+    'append_file',
+    'patch_file',
+    'apply_patch',
+    'update_file',
+    'modify_file',
+    'save_file',
+    'upload_file',
+    'write_project_files',
+    'delete_project_files',
+    'create_project',
+    'delete_project',
+    'mkdir',
+    'create_dir',
+    'create_directory',
+    'delete_dir',
+    'delete_directory',
+    'rmdir',
+    'kill_job',
+    'cancel_job',
+    'stop_job',
+    'terminate_process',
+    'git_commit',
+    'git_push',
+    'git_checkout',
+    'git_reset',
+    'git_merge',
+    'git_rebase',
+  ]);
+
+  const READ_ONLY_ALLOW_TOOL_RE = new RegExp(
+    '(?:^|[^a-z0-9_])(' + Array.from(READ_ONLY_SAFE_TOOLS).join('|') + ')(?:$|[^a-z0-9_])',
+    'i',
+  );
+
+  const READ_ONLY_DENY_TOOL_RE = new RegExp(
+    '(?:^|[^a-z0-9_])(' + Array.from(READ_ONLY_DENY_TOOLS).join('|') + ')(?:$|[^a-z0-9_])',
+    'i',
+  );
+
+  const READ_ONLY_DENY_VERB_TOOL_RE = /(?:^|[^a-z0-9_])((?:write|edit|modify|update|delete|remove|create|append|patch|apply|rename|move|save|run|exec|execute|spawn|kill|terminate|import|upload|install|deploy|commit|push|checkout|merge|rebase|reset|revert|drop|alter|truncate|chmod|chown|touch)_[a-z0-9_]+)(?![a-z0-9_]*\.[a-z0-9]{1,8}\b)(?:$|[^a-z0-9_])/i;
+
+  const READ_ONLY_DENY_KEYWORD_RE = /(?:^|[^a-z0-9_])(write|edit|modify|delete|remove|run|execute|shell|terminal|command|create|patch|append|rename|move|mkdir|rmdir|chmod|chown|kill|terminate|upload|import|install|deploy|commit|push|reset|rebase|merge|overwrite|truncate)(?:$|[^a-z0-9_])|(写入|寫入|编辑|編輯|修改|删除|刪除|移除|执行|執行|运行|運行|终端|終端|命令|创建|創建|新建|重命名|移动|移動|覆盖|覆蓋|导入|匯入|安装|安裝|提交|推送)/i;
+
+  function classifyReadOnlyPermissionPrompt(contextText, kind = 'permission') {
+    if (kind !== 'permission') {
+      return {
+        allowed: false,
+        code: 'non_permission_card',
+        reason: `readOnly 模式不自动确认非只读工具卡片 (${kind})`,
+      };
+    }
+    const txt = normText(contextText || '');
+    if (!txt) {
+      return {
+        allowed: false,
+        code: 'empty_context',
+        reason: '权限提示缺少可识别的上下文，按 fail-closed 拦截',
+      };
+    }
+    const denyToolMatch = txt.match(READ_ONLY_DENY_TOOL_RE);
+    if (denyToolMatch && denyToolMatch[1]) {
+      return {
+        allowed: false,
+        code: 'denied_tool',
+        matchedTool: denyToolMatch[1].toLowerCase(),
+        reason: `检测到写入/修改/执行或非只读工具: ${denyToolMatch[1]}`,
+      };
+    }
+    const denyVerbToolMatch = txt.match(READ_ONLY_DENY_VERB_TOOL_RE);
+    if (denyVerbToolMatch && denyVerbToolMatch[1]) {
+      return {
+        allowed: false,
+        code: 'denied_tool',
+        matchedTool: denyVerbToolMatch[1].toLowerCase(),
+        reason: `检测到疑似变更/执行工具: ${denyVerbToolMatch[1]}`,
+      };
+    }
+    const denyKwMatch = txt.match(READ_ONLY_DENY_KEYWORD_RE);
+    if (denyKwMatch) {
+      const kw = denyKwMatch[1] || denyKwMatch[2] || '';
+      return {
+        allowed: false,
+        code: 'denied_keyword',
+        matchedKeyword: kw,
+        reason: `提示包含高风险变更/执行关键词: ${kw}`,
+      };
+    }
+    const allowMatch = txt.match(READ_ONLY_ALLOW_TOOL_RE);
+    if (allowMatch && allowMatch[1]) {
+      return {
+        allowed: true,
+        code: 'allowlisted_tool',
+        matchedTool: allowMatch[1].toLowerCase(),
+        reason: `匹配严格只读工具白名单: ${allowMatch[1]}`,
+      };
+    }
+    return {
+      allowed: false,
+      code: 'ambiguous_prompt',
+      reason: '未明确匹配只读工具白名单，按 fail-closed 拦截',
+    };
+  }
+
+  function isReadOnlyActive() {
+    return autoAllowState.readOnlyCount > 0;
+  }
+
   function accessibleTextOf(btn) {
     const aria = normText(btn.getAttribute('aria-label') || '');
     const text = cleanButtonText(btn) || normText(btn.innerText || btn.textContent || '');
@@ -717,6 +860,45 @@
     const samePrompt = controls.filter((c) => c.contextText === target.contextText);
     const kinds = new Set(samePrompt.map((c) => c.option));
     if (kinds.size < 2) throw new BridgeError('NOT_A_PERMISSION_PROMPT', '同一上下文中没有出现多个权限选项，已放弃点击', { permissionPrompt: prompt });
+    const enforceReadOnly = Boolean((payload && payload.readOnly === true) || isReadOnlyActive());
+    if (enforceReadOnly && option !== 'deny') {
+      if (option === 'always') {
+        const readOnlyDecision = {
+          allowed: false,
+          code: 'always_allow_blocked',
+          reason: 'readOnly 模式拒绝授予永久权限 (always)',
+        };
+        recordAutoAllow({
+          kind: 'permission',
+          option,
+          label: target.label,
+          contextText: target.contextText,
+          source: (payload && payload._source) || 'command',
+          clicked: false,
+          skipped: true,
+          blockedByReadOnly: true,
+          readOnlyDecision,
+          reason: 'readOnly 模式已拦截授权: ' + readOnlyDecision.reason,
+        });
+        throw new BridgeError('READ_ONLY_BLOCKED', 'readOnly 模式已拦截永久授权 (always)', { readOnlyDecision, permissionPrompt: prompt });
+      }
+      const readOnlyDecision = classifyReadOnlyPermissionPrompt(target.contextText, 'permission');
+      if (!readOnlyDecision.allowed) {
+        recordAutoAllow({
+          kind: 'permission',
+          option,
+          label: target.label,
+          contextText: target.contextText,
+          source: (payload && payload._source) || 'command',
+          clicked: false,
+          skipped: true,
+          blockedByReadOnly: true,
+          readOnlyDecision,
+          reason: 'readOnly 模式已拦截授权: ' + readOnlyDecision.reason,
+        });
+        throw new BridgeError('READ_ONLY_BLOCKED', 'readOnly 模式已拦截权限请求: ' + readOnlyDecision.reason, { readOnlyDecision, permissionPrompt: prompt });
+      }
+    }
     const before = { kind: 'permission', option, label: target.label, contextText: target.contextText, url: location.href, title: document.title, clickedAt: new Date().toISOString() };
     try { target.btn.click(); } catch (e) { throw new BridgeError('CLICK_FAILED', '点击权限按钮失败: ' + String((e && e.message) || e)); }
     let dismissed = false;
@@ -729,26 +911,104 @@
     return { clicked: true, ...before, dismissed };
   }
 
-  function findPendingAutoAllowControl() {
+  function collectPermissionGroups() {
     const controls = collectPermissionControls();
     const groups = new Map();
     for (const c of controls) {
       if (!groups.has(c.contextText)) groups.set(c.contextText, []);
       groups.get(c.contextText).push(c);
     }
+    return groups;
+  }
+
+  function findPendingAutoAllowControl() {
+    const groups = collectPermissionGroups();
+    const readOnlyMode = isReadOnlyActive();
     const targets = [];
     for (const list of groups.values()) {
       const kinds = new Set(list.map((c) => c.option));
       if (kinds.size < 2) continue;
       const pending = list.filter((c) => !isDisabled(c.btn));
-      let target = pending.filter((c) => c.option === 'always');
-      if (!target.length) target = pending.filter((c) => c.option === 'allow');
-      if (!target.length) target = pending.filter((c) => c.option === 'once');
-      if (target.length > 1) return null;
-      if (target.length === 1) targets.push({ ...target[0], kind: 'permission' });
+      if (!pending.length) continue;
+      if (readOnlyMode) {
+        const decision = classifyReadOnlyPermissionPrompt(pending[0].contextText, 'permission');
+        if (!decision.allowed) return null;
+        // Least privilege in readOnly mode: prefer 'once' -> 'allow', never auto-click 'always'.
+        let target = pending.filter((c) => c.option === 'once');
+        if (!target.length) target = pending.filter((c) => c.option === 'allow');
+        if (target.length !== 1) return null;
+        targets.push({ ...target[0], kind: 'permission', readOnlyDecision: decision });
+      } else {
+        let target = pending.filter((c) => c.option === 'always');
+        if (!target.length) target = pending.filter((c) => c.option === 'allow');
+        if (!target.length) target = pending.filter((c) => c.option === 'once');
+        if (target.length > 1) return null;
+        if (target.length === 1) targets.push({ ...target[0], kind: 'permission' });
+      }
     }
     if (targets.length !== 1) return null;
     return targets[0];
+  }
+
+  function findPendingReadOnlyBlockedPrompt(scopeResponses) {
+    if (!isReadOnlyActive()) return null;
+    const groups = collectPermissionGroups();
+    for (const list of groups.values()) {
+      const kinds = new Set(list.map((c) => c.option));
+      if (kinds.size < 2) continue;
+      const pending = list.filter((c) => !isDisabled(c.btn));
+      if (!pending.length) continue;
+      const sample = pending[0];
+      const decision = classifyReadOnlyPermissionPrompt(sample.contextText, 'permission');
+      const allowBtn = pending.find((c) => c.option === 'once')
+        || pending.find((c) => c.option === 'allow')
+        || pending.find((c) => c.option === 'always');
+      const allowBtns = pending.filter((c) => c.option !== 'deny').map((c) => c.btn);
+      if (!decision.allowed) {
+        return {
+          kind: 'permission',
+          btn: allowBtn ? allowBtn.btn : sample.btn,
+          btns: allowBtns.length ? allowBtns : [sample.btn],
+          option: allowBtn ? allowBtn.option : sample.option,
+          label: allowBtn ? allowBtn.label : sample.label,
+          contextText: sample.contextText,
+          options: pending.map((c) => c.label).filter(Boolean),
+          readOnlyDecision: decision,
+        };
+      }
+      const hasLeastPriv = pending.some((c) => c.option === 'once' || c.option === 'allow');
+      if (!hasLeastPriv && pending.some((c) => c.option === 'always')) {
+        return {
+          kind: 'permission',
+          btn: allowBtn ? allowBtn.btn : sample.btn,
+          btns: allowBtns.length ? allowBtns : [sample.btn],
+          option: 'always',
+          label: allowBtn ? allowBtn.label : sample.label,
+          contextText: sample.contextText,
+          options: pending.map((c) => c.label).filter(Boolean),
+          readOnlyDecision: {
+            allowed: false,
+            code: 'only_always_allow_available',
+            matchedTool: decision.matchedTool,
+            reason: 'readOnly 模式拒绝点击永久授权 (always)，仅允许单次/临时只读授权',
+          },
+        };
+      }
+    }
+    const plan = findDeepResearchPlanCard(scopeResponses);
+    if (plan) {
+      return {
+        kind: 'deep_research_plan',
+        btn: plan.btn,
+        btns: [plan.btn],
+        option: 'allow',
+        label: plan.label,
+        contextText: plan.contextText,
+        options: plan.options,
+        readOnlyDecision: classifyReadOnlyPermissionPrompt(plan.contextText, 'deep_research_plan'),
+      };
+    }
+    return null;
   }
 
   // Detect Gemini Deep Research plan-confirmation card ("Start research" / "开始研究" / "Begin research").
@@ -975,6 +1235,7 @@
   const autoAllowState = {
     started: false,
     tried: new WeakSet(),
+    blockedRecorded: new WeakSet(),
     timer: null,
     scheduledBtn: null,
     scheduledKind: '',
@@ -984,11 +1245,54 @@
     lastClickedAt: 0,
     lastClickedKind: '',
     suppressCount: 0,
+    readOnlyCount: 0,
     seq: 0,
     history: [],
     lastScanAt: 0,
     scanTimer: null,
   };
+
+  function recordReadOnlyBlockedPrompt(blocked, source = 'watcher') {
+    if (!blocked) return null;
+    const targetBtns = (Array.isArray(blocked.btns) && blocked.btns.length
+      ? blocked.btns
+      : (blocked.btn ? [blocked.btn] : [])).filter(Boolean);
+    if (!targetBtns.length) return null;
+    const alreadyRecorded = targetBtns.some((b) => autoAllowState.blockedRecorded.has(b));
+    for (const b of targetBtns) {
+      autoAllowState.blockedRecorded.add(b);
+      autoAllowState.tried.add(b);
+    }
+    if (alreadyRecorded) return null;
+    const decision = blocked.readOnlyDecision || {
+      allowed: false,
+      code: 'ambiguous_prompt',
+      reason: '未明确匹配只读工具白名单，按 fail-closed 拦截',
+    };
+    const entry = recordAutoAllow({
+      kind: blocked.kind || 'permission',
+      option: blocked.option,
+      label: blocked.label,
+      contextText: blocked.contextText,
+      source,
+      clicked: false,
+      skipped: true,
+      blockedByReadOnly: true,
+      readOnlyDecision: decision,
+      reason: 'readOnly 模式已拦截自动允许: ' + decision.reason,
+    });
+    try {
+      console.warn('[GeminiBridge] blocked auto-allow in readOnly mode', JSON.stringify({
+        kind: entry.kind,
+        label: entry.label,
+        code: decision.code,
+        matchedTool: decision.matchedTool,
+        matchedKeyword: decision.matchedKeyword,
+        reason: decision.reason,
+      }));
+    } catch (_) { /* ignore */ }
+    return entry;
+  }
 
   function autoAllowEventsSince(t) {
     return autoAllowState.history.filter((e) => e.atMs >= t);
@@ -1002,6 +1306,16 @@
   }
 
   function findNextAutoActionTarget() {
+    if (isReadOnlyActive()) {
+      const blocked = findPendingReadOnlyBlockedPrompt();
+      if (blocked) {
+        recordReadOnlyBlockedPrompt(blocked, 'watcher');
+        return null;
+      }
+      const perm = findPendingAutoAllowControl();
+      if (perm && !autoAllowState.tried.has(perm.btn)) return perm;
+      return null;
+    }
     const perm = findPendingAutoAllowControl();
     if (perm && !autoAllowState.tried.has(perm.btn)) return perm;
     const plan = findDeepResearchPlanCard();
@@ -1028,6 +1342,20 @@
     autoAllowState.clicking = true;
     try {
       if (kind === 'deep_research_plan') {
+        if (isReadOnlyActive()) {
+          const curPlan = findDeepResearchPlanCard();
+          if (curPlan && curPlan.btn === btn) {
+            recordReadOnlyBlockedPrompt({
+              kind: 'deep_research_plan',
+              btn,
+              option: 'allow',
+              label: curPlan.label,
+              contextText: curPlan.contextText,
+              readOnlyDecision: classifyReadOnlyPermissionPrompt(curPlan.contextText, 'deep_research_plan'),
+            }, 'watcher');
+          }
+          return;
+        }
         const curPlan = findDeepResearchPlanCard();
         if (!curPlan || curPlan.btn !== btn) {
           recordAutoAllow({ kind, delayMs, source: 'watcher', skipped: true, reason: '等待期间研究方案卡片已变化，未点击' });
@@ -1041,10 +1369,38 @@
       } else {
         const cur = findPendingAutoAllowControl();
         if (!cur || cur.btn !== btn) {
+          if (isReadOnlyActive()) {
+            const blocked = findPendingReadOnlyBlockedPrompt();
+            if (blocked) {
+              recordReadOnlyBlockedPrompt(blocked, 'watcher');
+              return;
+            }
+          }
           recordAutoAllow({ kind, delayMs, source: 'watcher', skipped: true, reason: '等待期间权限卡已变化，未点击' });
           return;
         }
-        const res = await clickPermission({ option: cur.option, confirm: true });
+        if (isReadOnlyActive()) {
+          const recheck = classifyReadOnlyPermissionPrompt(cur.contextText, 'permission');
+          if (!recheck.allowed || cur.option === 'always') {
+            const group = collectPermissionGroups().get(cur.contextText) || [];
+            const siblingBtns = group
+              .filter((c) => !isDisabled(c.btn) && c.option !== 'deny')
+              .map((c) => c.btn);
+            recordReadOnlyBlockedPrompt({
+              kind: 'permission',
+              btn: cur.btn,
+              btns: siblingBtns.length ? siblingBtns : [cur.btn],
+              option: cur.option,
+              label: cur.label,
+              contextText: cur.contextText,
+              readOnlyDecision: recheck.allowed
+                ? { allowed: false, code: 'always_allow_blocked', matchedTool: recheck.matchedTool, reason: 'readOnly 模式拒绝点击永久授权 (always)' }
+                : recheck,
+            }, 'watcher');
+            return;
+          }
+        }
+        const res = await clickPermission({ option: cur.option, confirm: true, readOnly: isReadOnlyActive(), _source: 'watcher' });
         autoAllowState.lastClickedAt = now();
         autoAllowState.lastClickedKind = 'permission';
         recordAutoAllow({ delayMs, source: 'watcher', ...res });
@@ -1383,11 +1739,14 @@
     if (tag === 'MESSAGE-ACTIONS' || tag === 'RESPONSE-ACTIONS' || tag === 'SOURCE-FOOTNOTE') return false;
     if (node.getAttribute('role') === 'toolbar') return true;
     const cls = typeof node.className === 'string' ? node.className : '';
-    if (/\b(code-block-decoration|code-block-internal-footer|code-header|copy-code|response-footer|message-footer|cdk-visually-hidden|mat-mdc-button-touch-target|sr-only)\b/i.test(cls)) {
+    if (/\b(code-block-decoration|code-block-header|code-block-toolbar|code-block-title|code-block-lang|code-block-internal-footer|code-header|copy-code|response-footer|message-footer|cdk-visually-hidden|mat-mdc-button-touch-target|sr-only)\b/i.test(cls)) {
+      return true;
+    }
+    if (!/^H[1-6]$/.test(tag) && /\bheader-formatted\b/i.test(cls)) {
       return true;
     }
     const tid = (node.getAttribute('data-testid') || node.getAttribute('data-test-id') || '');
-    if (/^(copy-code|code-header|message-actions|turn-actions)/i.test(tid)) return true;
+    if (/^(copy-code|code-header|code-block-header|message-actions|turn-actions)/i.test(tid)) return true;
     return false;
   }
 
@@ -1447,6 +1806,25 @@
     return '';
   }
 
+  function findCodeBlockWrapper(el) {
+    if (!el) return null;
+    if (typeof el.closest === 'function') {
+      const direct = el.closest('code-block, .code-block, .md-code-block');
+      if (direct && !/^(BODY|HTML|MAIN)$/i.test(direct.tagName || '') && !(direct.classList && direct.classList.contains('markdown'))) {
+        return direct;
+      }
+    }
+    let cur = el.parentElement;
+    for (let d = 0; d < 4 && cur && cur.nodeType === 1; d++, cur = cur.parentElement) {
+      if (cur.tagName === 'CODE-BLOCK' || (cur.classList && (cur.classList.contains('code-block') || cur.classList.contains('md-code-block')))) {
+        return cur;
+      }
+      if (cur.classList && cur.classList.contains('markdown')) break;
+      if (/^(BODY|HTML|MAIN|MODEL-RESPONSE|MESSAGE-CONTENT)$/i.test(cur.tagName || '')) break;
+    }
+    return el.parentElement || null;
+  }
+
   function inferCodeMeta(wrapperEl, preEl, codeEl) {
     let lang = '';
     let title = '';
@@ -1465,8 +1843,10 @@
     if (headerScope) {
       const headerSels = [
         '.code-block-decoration',
+        '.code-block-header',
         '.code-header',
         '[class*="code-header" i]',
+        '[class*="code-block-header" i]',
         '[class*="header-formatted" i]',
         'div.flex.items-center.justify-between',
       ];
@@ -1474,11 +1854,35 @@
       for (const hs of headerSels) {
         try {
           const found = headerScope.querySelector(hs);
-          if (found && (!codeEl || !codeEl.contains(found))) {
+          const containsCode = codeEl && typeof found?.contains === 'function' && found.contains(codeEl);
+          const containsPre = preEl && preEl !== wrapperEl && typeof found?.contains === 'function' && found.contains(preEl);
+          if (found && !containsCode && !containsPre && (!codeEl || typeof codeEl.contains !== 'function' || !codeEl.contains(found))) {
             headerEl = found;
             break;
           }
         } catch (_) { /* ignore */ }
+      }
+      if (!headerEl && wrapperEl && (wrapperEl.tagName === 'CODE-BLOCK' || (wrapperEl.classList && wrapperEl.classList.contains('code-block')))) {
+        const innerChildren = Array.from(wrapperEl.children || []);
+        for (const ch of innerChildren) {
+          if (ch === preEl || ch === codeEl) break;
+          if (codeEl && typeof ch.contains === 'function' && ch.contains(codeEl)) break;
+          if (preEl && preEl !== wrapperEl && typeof ch.contains === 'function' && ch.contains(preEl)) break;
+          const childTokens = Array.from(ch.querySelectorAll ? ch.querySelectorAll('span, div, strong, code') : [])
+            .filter((el) => !el.querySelector('span, div, button') && !(typeof el.closest === 'function' && el.closest('button')))
+            .map((el) => normText(el.textContent || ''))
+            .filter((t) => t && t.length <= 64 && !CODE_TOOLBAR_NOISE_RE.test(t));
+          if (!childTokens.length) {
+            const rawHeader = cleanButtonText(ch);
+            if (rawHeader && rawHeader.length <= 64 && !CODE_TOOLBAR_NOISE_RE.test(rawHeader)) {
+              childTokens.push(rawHeader);
+            }
+          }
+          if (childTokens.some((tok) => Boolean(normalizeLangToken(tok) || inferLangFromFilename(tok)))) {
+            headerEl = ch;
+            break;
+          }
+        }
       }
       if (headerEl) {
         const tokens = Array.from(headerEl.querySelectorAll('span, div, strong, code'))
@@ -1776,23 +2180,44 @@
         return;
       }
 
-      // 1) Code-block custom element or .code-block card wrapping <pre>
-      if (tag === 'CODE-BLOCK' || (tag === 'DIV' && node.classList && node.classList.contains('code-block') && node.querySelector('pre'))) {
-        const pre = node.querySelector('pre') || node;
-        const code = pre.querySelector('code');
-        out.push(renderCodeBlock(node, pre, code));
+      // 1) Code-block custom element or Gemini .code-block card (even without <pre>)
+      const isCodeBlockWrapper = !ctx.inlineOnly && (
+        tag === 'CODE-BLOCK' ||
+        (tag === 'DIV' && node.classList && (
+          node.classList.contains('formatted-code-block-internal-container') ||
+          (node.classList.contains('code-block') && Boolean(node.querySelector('pre, code, [data-test-id="code-content"], [data-testid="code-content"], .code-container, .formatted-code-block-internal-container')))
+        ))
+      );
+      if (isCodeBlockWrapper) {
+        const wrapper = (node.classList && node.classList.contains('formatted-code-block-internal-container'))
+          ? (findCodeBlockWrapper(node) || node)
+          : node;
+        const pre = node.querySelector('pre') || node.querySelector('.formatted-code-block-internal-container') || node;
+        const code = (pre && pre.querySelector && pre.querySelector('code, [data-test-id="code-content"], [data-testid="code-content"], .code-container'))
+          || node.querySelector('code, [data-test-id="code-content"], [data-testid="code-content"], .code-container')
+          || null;
+        out.push(renderCodeBlock(wrapper, pre, code));
         return;
       }
 
       // 2) <pre> block (never collapse whitespace or trim leading indentation!)
       if (tag === 'PRE') {
-        const code = node.querySelector('code');
-        out.push(renderCodeBlock(node.parentElement, node, code));
+        const code = node.querySelector('code, [data-test-id="code-content"], [data-testid="code-content"], .code-container');
+        out.push(renderCodeBlock(findCodeBlockWrapper(node), node, code));
         return;
       }
 
-      // 3) Inline <code> (not inside <pre>)
+      // 3) Standalone block-level code-content element (Gemini variant without <pre>) or inline <code>
       if (tag === 'CODE') {
+        const isBlockCodeEl = !ctx.inlineOnly && (
+          node.getAttribute('data-test-id') === 'code-content' ||
+          node.getAttribute('data-testid') === 'code-content' ||
+          (node.classList && node.classList.contains('code-container'))
+        );
+        if (isBlockCodeEl) {
+          out.push(renderCodeBlock(findCodeBlockWrapper(node), node, node));
+          return;
+        }
         const span = makeInlineCodeSpan(node.textContent || '');
         if (span) out.push(addInlinePlaceholder(span));
         return;
@@ -2211,6 +2636,8 @@
         delayMs: autoAllowState.delayMs || undefined,
         clicking: autoAllowState.clicking,
         suppressCount: autoAllowState.suppressCount,
+        readOnlyCount: autoAllowState.readOnlyCount,
+        readOnlyActive: isReadOnlyActive(),
         lastClickedAt: autoAllowState.lastClickedAt || undefined,
         recent: autoAllowState.history.slice(-10),
       },
@@ -3423,6 +3850,8 @@
     const debug = (payload && payload.debug) ? { samples: [], snapshots: [] } : null;
     let dbgLastSnap = 0;
     const autoAllowSuppressed = !!(payload && payload.autoAllow === false);
+    const readOnlyTask = !!(payload && payload.readOnly === true);
+    let readOnlyBlockedFirstSeenAt = 0;
 
     for (;;) {
       const fresh = newResponses();
@@ -3444,8 +3873,41 @@
         }
       }
 
-      const pendingPerm = autoAllowSuppressed ? null : findPendingAutoAllowControl();
-      const pendingPlan = autoAllowSuppressed ? null : findDeepResearchPlanCard(fresh);
+      const readOnlyBlocked = (!autoAllowSuppressed && readOnlyTask)
+        ? findPendingReadOnlyBlockedPrompt(fresh)
+        : null;
+      if (readOnlyBlocked) {
+        recordReadOnlyBlockedPrompt(readOnlyBlocked, 'watcher');
+        if (!readOnlyBlockedFirstSeenAt) readOnlyBlockedFirstSeenAt = tNow;
+        if (!stopNow || tNow - readOnlyBlockedFirstSeenAt >= 2500) {
+          const decision = readOnlyBlocked.readOnlyDecision || {};
+          throw new BridgeError(
+            'NEEDS_APPROVAL',
+            'readOnly 模式已拦截自动允许: ' + (decision.reason || readOnlyBlocked.contextText.slice(0, 160)),
+            {
+              interactiveCard: {
+                kind: 'approval',
+                subkind: readOnlyBlocked.kind || 'permission',
+                prompt: readOnlyBlocked.contextText,
+                options: readOnlyBlocked.options || [],
+                blockedByReadOnly: true,
+                readOnlyDecision: decision,
+              },
+              blockedByReadOnly: true,
+              readOnlyDecision: decision,
+              autoAllowed: autoAllowEventsSince(t0),
+              partialText: lastText,
+              url: location.href,
+              provider: currentProvider(),
+            },
+          );
+        }
+      } else {
+        readOnlyBlockedFirstSeenAt = 0;
+      }
+
+      const pendingPerm = (autoAllowSuppressed || readOnlyBlocked) ? null : findPendingAutoAllowControl();
+      const pendingPlan = (autoAllowSuppressed || readOnlyTask) ? null : findDeepResearchPlanCard(fresh);
       if (!autoAllowSuppressed && (pendingPerm || pendingPlan)) {
         requestAutoAllowScan();
       }
@@ -3600,13 +4062,19 @@
     }
   }
 
-  // Wrapper: `autoAllow:false` pauses the persistent watcher only for the duration of this ask.
+  // Wrapper: `autoAllow:false` pauses the persistent watcher and `readOnly:true` enforces fail-closed
+  // read-only tool allowlisting for the duration of this ask.
   async function ask(payload, cmdId) {
     const suppress = !!(payload && payload.autoAllow === false);
+    const readOnly = !!(payload && payload.readOnly === true);
     if (suppress) autoAllowState.suppressCount += 1;
+    if (readOnly) autoAllowState.readOnlyCount += 1;
     try {
       return await askInner(payload, cmdId);
     } finally {
+      if (readOnly) {
+        autoAllowState.readOnlyCount = Math.max(0, autoAllowState.readOnlyCount - 1);
+      }
       if (suppress) {
         autoAllowState.suppressCount = Math.max(0, autoAllowState.suppressCount - 1);
         if (autoAllowState.suppressCount === 0) requestAutoAllowScan();
@@ -3640,7 +4108,7 @@
         t: now(),
         url: location.href,
         provider,
-        version: '0.5.1',
+        version: '0.5.2',
         isGenerating: findStopButtons().length > 0,
         hasEditor: Boolean(findEditor()),
       });
@@ -3670,6 +4138,24 @@
     );
     return true;
   });
+
+  globalThis.__gbContentDebug = {
+    READ_ONLY_SAFE_TOOLS,
+    READ_ONLY_DENY_TOOLS,
+    classifyReadOnlyPermissionPrompt,
+    isReadOnlyActive,
+    autoAllowState,
+    findPendingAutoAllowControl,
+    findPendingReadOnlyBlockedPrompt,
+    recordReadOnlyBlockedPrompt,
+    findNextAutoActionTarget,
+    runScheduledAutoAllow,
+    clickPermission,
+    inferCodeMeta,
+    extractRawCodeText,
+    convertDomToBundle,
+    extractResponseBundle,
+  };
 
   // Start the always-on watcher immediately upon injection.
   startAutoAllowWatcher();

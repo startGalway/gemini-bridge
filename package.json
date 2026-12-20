@@ -1,6 +1,6 @@
 {
   "name": "gemini-bridge",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Zero-dependency local bridge & orchestrator that mounts logged-in Gemini, ChatGPT, Claude, DeepSeek, Kimi, and Grok browser sessions as async MCP subagents, git-worktree coding workers, and a local OpenAI/Anthropic /v1 gateway.",
   "license": "MIT",
   "type": "module",
@@ -26,7 +26,7 @@
     "setup": "node scripts/setup.mjs",
     "start": "node relay/server.mjs",
     "pack:extension": "node scripts/cli.mjs pack-extension",
-    "test": "node tests/protocol-test.mjs && node tests/worker-test.mjs && node tests/remote-mcp-test.mjs && node tests/v05-features-test.mjs && node tests/v051-ux-test.mjs && node tests/v051-roadmap-test.mjs"
+    "test": "node tests/protocol-test.mjs && node tests/worker-test.mjs && node tests/remote-mcp-test.mjs && node tests/v05-features-test.mjs && node tests/v051-ux-test.mjs && node tests/v051-roadmap-test.mjs && node tests/daemon-port-discovery-test.mjs && node tests/readonly-contract-test.mjs && node tests/extension-readonly-test.mjs"
   },
   "repository": {
     "type": "git",
